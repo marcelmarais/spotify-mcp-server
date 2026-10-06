@@ -34,6 +34,7 @@ export const SPOTIFY_SCOPES = [
   'user-read-recently-played',
   'user-top-read',
   'user-follow-read',
+  'ugc-image-upload',
 ] as const;
 
 /**
@@ -235,12 +236,14 @@ export async function spotifyFetch<T = unknown>(
   options: {
     method?: 'GET' | 'POST' | 'PUT' | 'DELETE';
     body?: unknown;
+    /** Sent verbatim instead of a JSON body, e.g. a base64 playlist cover. */
+    rawBody?: { data: string; contentType: string };
     query?: Record<string, string | number | undefined>;
     /** Retry 502/503/504. Defaults to true except for POST. */
     retryGatewayErrors?: boolean;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, query } = options;
+  const { method = 'GET', body, rawBody, query } = options;
   const retryGateway = options.retryGatewayErrors ?? method !== 'POST';
   // In HTTP auth mode (MCP_AUTH=spotify) the client supplies a fresh access
   // token per request; prefer it over the config-file flow.
@@ -269,14 +272,23 @@ export async function spotifyFetch<T = unknown>(
     if (qsStr) url += `?${qsStr}`;
   }
 
-  const init: RequestInit = {
-    method,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  };
+  const init: RequestInit = rawBody
+    ? {
+        method,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': rawBody.contentType,
+        },
+        body: rawBody.data,
+      }
+    : {
+        method,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      };
 
   let response = await fetch(url, init);
   for (
