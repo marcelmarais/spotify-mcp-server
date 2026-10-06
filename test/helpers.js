@@ -92,13 +92,8 @@ export function mockHttp(t, expected) {
     );
     if (step.contentType)
       assert.equal(request.headers.get('content-type'), step.contentType);
-    if (step.rawBody !== undefined) assert.equal(body, step.rawBody);
+    if (step.expectedBody !== undefined) assert.equal(body, step.expectedBody);
     if (step.body !== undefined) assert.deepEqual(JSON.parse(body), step.body);
-    if (step.bytes)
-      return new Response(step.bytes, {
-        status: 200,
-        headers: { 'Content-Type': 'image/jpeg' },
-      });
     if (step.form)
       assert.deepEqual(
         Object.fromEntries(new URLSearchParams(body)),
