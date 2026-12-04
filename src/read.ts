@@ -169,9 +169,13 @@ const searchSpotify = defineTool({
         } else if (type === 'playlist' && results.playlists) {
           formattedResults = results.playlists.items
             .map((playlist, i) => {
-              return `${i + 1}. "${playlist?.name ?? 'Unknown Playlist'} (${
-                playlist?.description ?? 'No description'
-              } tracks)" by ${playlist?.owner?.display_name} - ID: ${playlist?.id}`;
+              const counts = playlist as
+                | { items?: { total?: number }; tracks?: { total?: number } }
+                | undefined;
+              const count = counts?.items?.total ?? counts?.tracks?.total ?? 0;
+              return `${i + 1}. "${playlist?.name ?? 'Unknown Playlist'} (${count} tracks)" by ${
+                playlist?.owner?.display_name ?? 'Unknown'
+              } - ID: ${playlist?.id}`;
             })
             .join('\n');
         }
@@ -703,58 +707,6 @@ const getAvailableDevices = defineTool({
   },
 });
 
-const removeUsersSavedTracks = defineTool({
-  name: 'removeUsersSavedTracks',
-  description:
-    'Remove one or more tracks from the user\'s "Liked Songs" library (max 40 per request)',
-  schema: {
-    trackIds: z
-      .array(z.string())
-      .max(40)
-      .describe('Array of Spotify track IDs to remove (max 40)'),
-  },
-  handler: async (args, _extra: SpotifyHandlerExtra) => {
-    const { trackIds } = args;
-
-    if (trackIds.length === 0) {
-      return {
-        content: [{ type: 'text', text: 'Error: No track IDs provided' }],
-      };
-    }
-
-    try {
-      // Route through spotifyFetch() so the per-request OAuth Bearer token
-      // (HTTP auth mode) or the refreshed config-file token (stdio mode) is
-      // used — never a stale config token that could target the wrong account.
-      const uris = trackIds.map((id) => `spotify:track:${id}`).join(',');
-      await spotifyFetch('me/library', {
-        method: 'DELETE',
-        query: { uris },
-      });
-
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Successfully removed ${trackIds.length} track${trackIds.length === 1 ? '' : 's'} from your Liked Songs`,
-          },
-        ],
-      };
-    } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error removing tracks from Liked Songs: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          },
-        ],
-      };
-    }
-  },
-});
-
 const TIME_RANGES = ['short_term', 'medium_term', 'long_term'] as const;
 type TimeRange = (typeof TIME_RANGES)[number];
 
@@ -960,7 +912,6 @@ export const readTools = [
   getPlaylistTracks,
   getRecentlyPlayed,
   getUsersSavedTracks,
-  removeUsersSavedTracks,
   getQueue,
   getAvailableDevices,
   getTopTracks,
