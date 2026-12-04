@@ -604,8 +604,8 @@ test('addToQueue reports how far it got when Spotify fails mid-batch', async (t)
     queuePost('spotify:track:track1'),
     {
       ...queuePost('spotify:track:track2'),
-      status: 429,
-      response: { error: { message: 'Rate limited' } },
+      status: 500,
+      response: { error: { message: 'Server error' } },
     },
   ]);
   const client = await connect(t);
@@ -1314,4 +1314,64 @@ test('getPlaylist reads the track count from items as well as tracks', async (t)
     { playlistId: P22 },
   );
   assert.match(resultText(result), /New Shape[\s\S]*7/);
+});
+
+test('reorderPlaylistItems is not replayed after a gateway error', async (t) => {
+  // Spotify may have applied the move before the gateway failed; replaying the
+  // same positions would move a different item.
+  const result = await run(
+    t,
+    [
+      {
+        url: `playlists/${P22}/items`,
+        method: 'PUT',
+        body: { range_start: 0, insert_before: 3 },
+        status: 502,
+        response: { error: { message: 'bad gateway' } },
+      },
+    ],
+    'reorderPlaylistItems',
+    { playlistId: P22, rangeStart: 0, insertBefore: 3 },
+  );
+  const text = result.content[0].text;
+  assert.match(text, /Error reordering/);
+  assert.match(text, /may already have been applied/);
+});
+
+test('spotifyFetch still retries other PUT requests on 503', async (t) => {
+  const url = 'me/player/shuffle?state=false';
+  const result = await run(
+    t,
+    [
+      {
+        url,
+        method: 'PUT',
+        status: 503,
+        response: { error: { message: 'x' } },
+      },
+      { url, method: 'PUT' },
+    ],
+    'setShuffle',
+    { state: false },
+  );
+  assert.notEqual(result.isError, true);
+});
+
+test('spotifyFetch does not retry early when Retry-After exceeds the wait budget', async (t) => {
+  const url = 'me/tracks?limit=50&offset=0';
+  const result = await run(
+    t,
+    [
+      {
+        url,
+        status: 429,
+        headers: { 'Retry-After': '120' },
+        response: { error: { message: 'rate' } },
+      },
+    ],
+    'getAllSavedTracks',
+    {},
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /retry after 120 seconds/i);
 });
