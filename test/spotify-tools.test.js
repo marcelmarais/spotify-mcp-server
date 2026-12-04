@@ -1794,3 +1794,65 @@ test('findDuplicateTracks keeps episode URIs when removing duplicates', async (t
   );
   assert.match(resultText(result), /Removed 1 duplicate/);
 });
+
+test('playlist names resolve from a cached list instead of paging /me/playlists again', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    playlistsPage([P22, 'My Mix'], ['Q'.repeat(22), 'Other']),
+    itemsPage(P22, ['t1']),
+    itemsPage('Q'.repeat(22), ['t2']),
+    // An unknown name refreshes the list once, it may have been created elsewhere.
+    playlistsPage([P22, 'My Mix'], ['Q'.repeat(22), 'Other'], [S22, 'New']),
+    itemsPage(S22, ['t3']),
+  ]);
+  const client = await connect(t, { pin: '2026-07-28' });
+  for (const [name, track] of [
+    ['my mix', 't1'],
+    ['Other', 't2'],
+    ['new', 't3'],
+  ]) {
+    const result = await client.callTool({
+      name: 'getAllPlaylistTracks',
+      arguments: { playlistId: name },
+    });
+    assert.match(resultText(result), new RegExp(`\\[${track}\\]`));
+  }
+});
+
+test('a playlist created by the server is resolvable by name without a list fetch', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [
+    likedThree,
+    playlistsPage(),
+    {
+      url: 'me/playlists',
+      method: 'POST',
+      body: { name: 'storage', public: false },
+      response: { id: S22 },
+    },
+    {
+      url: `playlists/${S22}/items`,
+      method: 'POST',
+      body: asItems(['t1', 't2', 't3']),
+      response: { snapshot_id: 's1' },
+    },
+    itemsPage(S22, ['t1']),
+  ]);
+  const client = await connect(t, { pin: '2026-07-28' });
+  resultText(
+    await client.callTool({
+      name: 'moveLikedSongsToPlaylist',
+      arguments: {
+        toPlaylist: 'storage',
+        all: true,
+        dryRun: false,
+        removeFromLiked: false,
+      },
+    }),
+  );
+  const result = await client.callTool({
+    name: 'getAllPlaylistTracks',
+    arguments: { playlistId: 'Storage' },
+  });
+  assert.match(resultText(result), /\[t1\]/);
+});

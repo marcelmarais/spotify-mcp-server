@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { collectPages, partialFailure, processInChunks } from './paging.js';
-import { looksLikeSpotifyId, resolvePlaylist } from './resolve.js';
+import {
+  looksLikeSpotifyId,
+  rememberPlaylist,
+  resolvePlaylist,
+} from './resolve.js';
 import { defineTool, toolError } from './tool.js';
 import type { SpotifyHandlerExtra, SpotifyTrack } from './types.js';
 import { spotifyFetch } from './utils.js';
@@ -207,6 +211,7 @@ const moveLikedSongsToPlaylist = defineTool({
           body: { name: toPlaylist, public: false },
         });
         playlist = { id: created.id, name: toPlaylist };
+        rememberPlaylist(playlist);
       }
       const playlistId = playlist.id;
 

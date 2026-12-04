@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MAX_BULK_IDS, partialFailure, processInChunks } from './paging.js';
-import { playlistIdFrom, playlistParam } from './resolve.js';
+import { playlistIdFrom, playlistParam, rememberPlaylist } from './resolve.js';
 import { defineTool, spotifyId, toolError } from './tool.js';
 import type { SpotifyHandlerExtra } from './types.js';
 import { formatDuration, handleSpotifyRequest, spotifyFetch } from './utils.js';
@@ -267,6 +267,7 @@ const createPlaylist = defineTool({
         method: 'POST',
         body: { name, description, public: isPublic },
       });
+      rememberPlaylist({ id: result.id, name });
 
       return {
         content: [

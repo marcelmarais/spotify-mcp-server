@@ -2,7 +2,12 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { z } from 'zod';
 import { MAX_BULK_IDS, partialFailure, processInChunks } from './paging.js';
-import { playlistIdFrom, playlistParam } from './resolve.js';
+import {
+  forgetPlaylist,
+  playlistIdFrom,
+  playlistParam,
+  rememberPlaylist,
+} from './resolve.js';
 import { defineTool, toolError } from './tool.js';
 import type { SpotifyHandlerExtra } from './types.js';
 import {
@@ -162,6 +167,7 @@ const updatePlaylist = defineTool({
       await handleSpotifyRequest(async (spotifyApi) => {
         await spotifyApi.playlists.changePlaylistDetails(playlistId, body);
       });
+      if (name) rememberPlaylist({ id: playlistId, name });
 
       const changes = Object.keys(body).join(', ');
       return {
@@ -353,6 +359,7 @@ const unfollowPlaylist = defineTool({
       await spotifyFetch(`playlists/${playlistId}/followers`, {
         method: 'DELETE',
       });
+      forgetPlaylist(playlistId);
 
       return {
         content: [

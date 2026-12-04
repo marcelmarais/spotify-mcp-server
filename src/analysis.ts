@@ -5,7 +5,7 @@ import {
   partialFailure,
   processInChunks,
 } from './paging.js';
-import { resolvePlaylist } from './resolve.js';
+import { rememberPlaylist, resolvePlaylist } from './resolve.js';
 import { defineTool, toolError } from './tool.js';
 import type {
   SpotifyEpisode,
@@ -557,6 +557,7 @@ const createPlaylistFromQueries = defineTool({
           },
         });
         playlist = { id: made.id, name };
+        rememberPlaylist(playlist);
       }
       const playlistId = playlist.id;
       const { processed, error } = await processInChunks(

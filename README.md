@@ -558,6 +558,9 @@ about a day. Budgets are shared by all server processes through
   by every app of the developer account)
 - playlist endpoints: 1 s apart, at most 20/min, 100/h and 500/day
 
+Playlist names are resolved from a list cached for an hour next to that file,
+so name lookups don't page through `/me/playlists` every time.
+
 Waits up to 60 s happen silently; beyond that the tool fails with a message
 naming the next free slot instead of calling Spotify. A 429 is stored with its
 `Retry-After`, so no process retries during a lockout; a 429 with reason
