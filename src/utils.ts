@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { fileURLToPath, URL } from 'node:url';
 import { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import open from 'open';
+import { rateLimitedFetch } from './ratelimit.js';
 import { getSpotifyRequestToken } from './request-context.js';
 import { parseRetryAfter } from './retry-after.js';
 
@@ -290,7 +291,7 @@ export async function spotifyFetch<T = unknown>(
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       };
 
-  let response = await fetch(url, init);
+  let response = await rateLimitedFetch(url, init);
   for (
     let attempt = 0;
     !response.ok &&
@@ -306,7 +307,7 @@ export async function spotifyFetch<T = unknown>(
       );
     }
     await sleep(delay);
-    response = await fetch(url, init);
+    response = await rateLimitedFetch(url, init);
   }
 
   if (!response.ok) {
@@ -405,7 +406,13 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
       refresh_token: config.refreshToken,
     };
 
-    cachedSpotifyApi = SpotifyApi.withAccessToken(config.clientId, accessToken);
+    cachedSpotifyApi = SpotifyApi.withAccessToken(
+      config.clientId,
+      accessToken,
+      {
+        fetch: rateLimitedFetch,
+      },
+    );
     cachedAccessToken = config.accessToken;
     return cachedSpotifyApi;
   }
@@ -414,6 +421,8 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
   cachedSpotifyApi = SpotifyApi.withClientCredentials(
     config.clientId,
     config.clientSecret,
+    [],
+    { fetch: rateLimitedFetch },
   );
   cachedAccessToken = null;
 
