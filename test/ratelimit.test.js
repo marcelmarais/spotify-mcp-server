@@ -195,3 +195,17 @@ test('QUOTA_EXCEEDED without Retry-After blocks for the quota cooldown', async (
   await make().fetch(`${API}me/tracks`);
   assert.equal(calls.length, 2);
 });
+
+test('a 429 with an HTTP-date Retry-After is persisted like delay-seconds', async (t) => {
+  const { make, calls, clock, responses } = setup(t);
+  const until = new Date(clock.now + 7_200_000).toUTCString();
+  responses.push(
+    new Response('', { status: 429, headers: { 'Retry-After': until } }),
+  );
+  await make().fetch(`${API}playlists/x/items`);
+  await assert.rejects(make().fetch(`${API}me/playlists`), RateLimitGuardError);
+  assert.equal(calls.length, 1);
+  clock.now += 7_200_000;
+  await make().fetch(`${API}me/playlists`);
+  assert.equal(calls.length, 2);
+});

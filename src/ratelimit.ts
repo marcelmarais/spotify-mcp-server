@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parseRetryAfter } from './retry-after.js';
 
 /*
  * Client-side guard for the Spotify Web API. Spotify publishes no numbers: the
@@ -199,18 +200,17 @@ export function createRateLimiter(options: RateLimiterOptions) {
     try {
       reason = (await response.clone().json())?.error?.reason;
     } catch {}
-    const header = Number(response.headers.get('retry-after'));
-    const seconds =
-      Number.isFinite(header) && header > 0
-        ? header
-        : reason === 'QUOTA_EXCEEDED'
-          ? QUOTA_COOLDOWN_S
-          : 0;
+    const retryAfter = parseRetryAfter(
+      response.headers.get('retry-after'),
+      now(),
+    );
+    const waitMs =
+      retryAfter ?? (reason === 'QUOTA_EXCEEDED' ? QUOTA_COOLDOWN_S * 1000 : 0);
     // A plain 429 without Retry-After is left to the caller's own backoff.
-    if (seconds === 0) return;
+    if (waitMs === 0) return;
     withLock(stateFile, () => {
       const state = readState(stateFile);
-      const until = now() + seconds * 1000;
+      const until = now() + waitMs;
       if (until > state.blockedUntil[kind]) {
         state.blockedUntil[kind] = until;
         state.blockReason[kind] = reason ?? 'RATE_LIMIT';
