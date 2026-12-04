@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -9,7 +11,19 @@ export const configPath = fileURLToPath(
   new URL('../spotify-config.json', import.meta.url),
 );
 
+// Never let tests touch the real shared rate-limit state; each test gets its
+// own file so a simulated 429 lockout cannot leak into the next test.
+process.env.SPOTIFY_RATE_PACING = 'off';
+const rateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'spotify-rl-'));
+process.env.SPOTIFY_RATE_STATE = path.join(rateDir, 'state.json');
+process.on('exit', () => fs.rmSync(rateDir, { recursive: true, force: true }));
+let rateFiles = 0;
+
 export function mockConfig(t, overrides = {}) {
+  process.env.SPOTIFY_RATE_STATE = path.join(
+    rateDir,
+    `state-${rateFiles++}.json`,
+  );
   let config = {
     clientId: 'test-client',
     clientSecret: 'test-secret',
@@ -88,8 +102,11 @@ export function mockHttp(t, expected) {
     assert.equal(request.method, step.method ?? 'GET');
     assert.equal(
       request.headers.get('authorization'),
-      step.authorization ?? 'Bearer test-access',
+      'authorization' in step ? step.authorization : 'Bearer test-access',
     );
+    if (step.contentType)
+      assert.equal(request.headers.get('content-type'), step.contentType);
+    if (step.expectedBody !== undefined) assert.equal(body, step.expectedBody);
     if (step.body !== undefined) assert.deepEqual(JSON.parse(body), step.body);
     if (step.form)
       assert.deepEqual(
@@ -105,7 +122,7 @@ export function mockHttp(t, expected) {
           (step.response === undefined && step.rawBody === undefined
             ? 204
             : 200),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...step.headers },
       },
     );
   });
