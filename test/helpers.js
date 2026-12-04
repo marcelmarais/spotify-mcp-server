@@ -88,8 +88,11 @@ export function mockHttp(t, expected) {
     assert.equal(request.method, step.method ?? 'GET');
     assert.equal(
       request.headers.get('authorization'),
-      step.authorization ?? 'Bearer test-access',
+      'authorization' in step ? step.authorization : 'Bearer test-access',
     );
+    if (step.contentType)
+      assert.equal(request.headers.get('content-type'), step.contentType);
+    if (step.expectedBody !== undefined) assert.equal(body, step.expectedBody);
     if (step.body !== undefined) assert.deepEqual(JSON.parse(body), step.body);
     if (step.form)
       assert.deepEqual(
@@ -105,7 +108,7 @@ export function mockHttp(t, expected) {
           (step.response === undefined && step.rawBody === undefined
             ? 204
             : 200),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...step.headers },
       },
     );
   });
