@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { fileURLToPath, URL } from 'node:url';
 import { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import open from 'open';
+import { rateLimitedFetch } from './ratelimit.js';
 import { getSpotifyRequestToken } from './request-context.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -228,7 +229,7 @@ export async function spotifyFetch<T = unknown>(
     if (qsStr) url += `?${qsStr}`;
   }
 
-  const response = await fetch(url, {
+  const response = await rateLimitedFetch(url, {
     method,
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -276,7 +277,6 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
     if (cachedSpotifyApi && cachedAccessToken === tokenKey) {
       return cachedSpotifyApi;
     }
-    const baseFetch = globalThis.fetch;
     cachedSpotifyApi = SpotifyApi.withAccessToken(
       'request',
       {
@@ -292,7 +292,7 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
         // from the transport's validation memo (see
         // reportSpotifyTokenRejected) instead of being trusted forever.
         fetch: (input, init) =>
-          baseFetch(input, init).then((response) => {
+          rateLimitedFetch(input, init).then((response) => {
             if (response.status === 401) {
               reportSpotifyTokenRejected(bearerToken);
             }
@@ -332,7 +332,13 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
       refresh_token: config.refreshToken,
     };
 
-    cachedSpotifyApi = SpotifyApi.withAccessToken(config.clientId, accessToken);
+    cachedSpotifyApi = SpotifyApi.withAccessToken(
+      config.clientId,
+      accessToken,
+      {
+        fetch: rateLimitedFetch,
+      },
+    );
     cachedAccessToken = config.accessToken;
     return cachedSpotifyApi;
   }
@@ -341,6 +347,8 @@ export async function createSpotifyApi(): Promise<SpotifyApi> {
   cachedSpotifyApi = SpotifyApi.withClientCredentials(
     config.clientId,
     config.clientSecret,
+    [],
+    { fetch: rateLimitedFetch },
   );
   cachedAccessToken = null;
 
@@ -663,7 +671,7 @@ export async function authorizeSpotify(): Promise<void> {
  * @throws an Error with status 401 if the token is rejected by Spotify.
  */
 export async function validateSpotifyToken(accessToken: string): Promise<void> {
-  const response = await fetch('https://api.spotify.com/v1/me', {
+  const response = await rateLimitedFetch('https://api.spotify.com/v1/me', {
     method: 'GET',
     headers: { Authorization: `Bearer ${accessToken}` },
   });
