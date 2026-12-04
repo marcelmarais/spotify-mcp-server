@@ -163,3 +163,35 @@ test('a corrupt state file is ignored instead of breaking every call', async (t)
   await make().fetch(`${API}me/tracks`);
   assert.equal(calls.length, 1);
 });
+
+test('QUOTA_EXCEEDED without Retry-After blocks for the quota cooldown', async (t) => {
+  const { make, calls, clock, responses } = setup(t);
+  responses.push(
+    new Response(
+      JSON.stringify({
+        error: {
+          status: 429,
+          message: 'Too many requests',
+          reason: 'QUOTA_EXCEEDED',
+        },
+      }),
+      { status: 429 },
+    ),
+  );
+  const res = await make().fetch(`${API}me/tracks`);
+  assert.equal(res.status, 429);
+  assert.equal(
+    (await res.json()).error.reason,
+    'QUOTA_EXCEEDED',
+    'the caller still sees the original body',
+  );
+  await assert.rejects(
+    make().fetch(`${API}me/tracks`),
+    (error) =>
+      error instanceof RateLimitGuardError && /quota/i.test(error.message),
+  );
+  assert.equal(calls.length, 1);
+  clock.now += 3_600_000;
+  await make().fetch(`${API}me/tracks`);
+  assert.equal(calls.length, 2);
+});

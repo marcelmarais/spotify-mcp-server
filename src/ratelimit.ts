@@ -3,8 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 
 /*
- * Client-side guard for the Spotify Web API. Spotify's limits are not
- * published; bursts of playlist requests have locked the whole account out of
+ * Client-side guard for the Spotify Web API. Spotify publishes no numbers: the
+ * rate limit is counted over a rolling 30 s window (community measurements put
+ * development mode around 180 requests/min), and development mode adds quotas
+ * per developer account, shared by all of its apps, that answer 429 with
+ * reason QUOTA_EXCEEDED. Bursts of playlist requests have locked the whole account out of
  * playlist endpoints for ~22 h. So every api.spotify.com request is paced
  * against budgets kept in a state file shared by all server processes, and a
  * 429 is remembered there so no process keeps hammering during a lockout.
@@ -37,23 +40,29 @@ export interface RateLimiterOptions {
 interface State {
   events: Record<BucketName, number[]>;
   blockedUntil: Record<BucketName, number>;
+  blockReason: Partial<Record<BucketName, string>>;
 }
 
 export class RateLimitGuardError extends Error {}
 
 export const DEFAULT_BUCKETS: Record<BucketName, Bucket> = {
-  general: { minGapMs: 50, windows: [{ ms: 30_000, max: 50 }] },
+  // About a third of the observed ceiling, leaving room for other apps on the
+  // same developer account.
+  general: { minGapMs: 50, windows: [{ ms: 30_000, max: 30 }] },
   playlist: {
     minGapMs: 1_000,
     windows: [
-      { ms: 60_000, max: 10 },
-      { ms: 3_600_000, max: 60 },
-      { ms: 86_400_000, max: 300 },
+      { ms: 60_000, max: 20 },
+      { ms: 3_600_000, max: 100 },
+      { ms: 86_400_000, max: 500 },
     ],
   },
 };
 
 const LOCK_STALE_MS = 10_000;
+// QUOTA_EXCEEDED usually comes without Retry-After and does not clear within
+// seconds; retrying early only keeps the quota exhausted.
+const QUOTA_COOLDOWN_S = 3_600;
 
 export function classifyRequest(input: string): BucketName | undefined {
   const url = URL.parse(input);
@@ -67,6 +76,7 @@ export function classifyRequest(input: string): BucketName | undefined {
 const emptyState = (): State => ({
   events: { general: [], playlist: [] },
   blockedUntil: { general: 0, playlist: 0 },
+  blockReason: {},
 });
 
 function readState(file: string): State {
@@ -78,6 +88,8 @@ function readState(file: string): State {
         state.events[b] = raw.events[b].filter(Number.isFinite);
       if (Number.isFinite(raw?.blockedUntil?.[b]))
         state.blockedUntil[b] = raw.blockedUntil[b];
+      if (typeof raw?.blockReason?.[b] === 'string')
+        state.blockReason[b] = raw.blockReason[b];
     }
     return state;
   } catch {
@@ -156,7 +168,7 @@ export function createRateLimiter(options: RateLimiterOptions) {
         if (blocked > 0)
           need(
             blocked,
-            `Spotify answered 429 for ${b} requests; blocked until ${formatUntil(state.blockedUntil[b])}`,
+            `Spotify answered 429${state.blockReason[b] === 'QUOTA_EXCEEDED' ? ' (development mode quota exceeded)' : ''} for ${b} requests; blocked until ${formatUntil(state.blockedUntil[b])}`,
           );
         if (!pacing) continue;
         const events = state.events[b].filter((e) => e > t - horizon);
@@ -182,14 +194,27 @@ export function createRateLimiter(options: RateLimiterOptions) {
     });
   }
 
-  function recordBlock(kind: BucketName, response: Response) {
-    // Without Retry-After the caller's own backoff decides; nothing to persist.
-    const seconds = Number(response.headers.get('retry-after'));
-    if (!(Number.isFinite(seconds) && seconds > 0)) return;
+  async function recordBlock(kind: BucketName, response: Response) {
+    let reason: string | undefined;
+    try {
+      reason = (await response.clone().json())?.error?.reason;
+    } catch {}
+    const header = Number(response.headers.get('retry-after'));
+    const seconds =
+      Number.isFinite(header) && header > 0
+        ? header
+        : reason === 'QUOTA_EXCEEDED'
+          ? QUOTA_COOLDOWN_S
+          : 0;
+    // A plain 429 without Retry-After is left to the caller's own backoff.
+    if (seconds === 0) return;
     withLock(stateFile, () => {
       const state = readState(stateFile);
       const until = now() + seconds * 1000;
-      state.blockedUntil[kind] = Math.max(state.blockedUntil[kind], until);
+      if (until > state.blockedUntil[kind]) {
+        state.blockedUntil[kind] = until;
+        state.blockReason[kind] = reason ?? 'RATE_LIMIT';
+      }
       writeState(stateFile, state);
     });
   }
@@ -209,7 +234,7 @@ export function createRateLimiter(options: RateLimiterOptions) {
       await sleep(wait);
     }
     const response = await doFetch(input, init);
-    if (response.status === 429) recordBlock(kind, response);
+    if (response.status === 429) await recordBlock(kind, response);
     return response;
   };
 
