@@ -428,6 +428,21 @@ To set up your MCP correctly with Cline ensure you have the following file confi
 
 You can add additional tools to the auto approval array to run the tools without intervention.
 
+### Rate limiting
+
+Every request to `api.spotify.com` goes through a client-side limiter, because
+bursts of playlist requests can lock an account out of playlist endpoints for
+about a day. Budgets are shared by all server processes through
+`~/.local/state/spotify-mcp/rate-limit.json` (override with `SPOTIFY_RATE_STATE`):
+
+- all endpoints: at most 50 requests per 30 s
+- playlist endpoints: 1 s apart, at most 10/min, 60/h and 300/day
+
+Waits up to 60 s happen silently; beyond that the tool fails with a message
+naming the next free slot instead of calling Spotify. A 429 is stored with its
+`Retry-After`, so no process retries during a lockout. `SPOTIFY_RATE_PACING=off`
+disables pacing but still honours stored 429 blocks.
+
 ### Streamable HTTP
 
 The server uses stdio by default. To run one long-lived process that several MCP clients connect to over HTTP instead, set `MCP_TRANSPORT=http`:
