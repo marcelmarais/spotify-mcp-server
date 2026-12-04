@@ -105,7 +105,7 @@ export function mockHttp(t, expected) {
           (step.response === undefined && step.rawBody === undefined
             ? 204
             : 200),
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...step.headers },
       },
     );
   });
