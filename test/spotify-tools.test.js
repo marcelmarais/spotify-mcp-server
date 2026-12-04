@@ -1375,3 +1375,24 @@ test('spotifyFetch does not retry early when Retry-After exceeds the wait budget
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /retry after 120 seconds/i);
 });
+
+test('spotifyFetch honours an HTTP-date Retry-After beyond the wait budget', async (t) => {
+  const url = 'me/tracks?limit=50&offset=0';
+  const result = await run(
+    t,
+    [
+      {
+        url,
+        status: 429,
+        headers: {
+          'Retry-After': new Date(Date.now() + 120_000).toUTCString(),
+        },
+        response: { error: { message: 'rate' } },
+      },
+    ],
+    'getAllSavedTracks',
+    {},
+  );
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /retry after 1[12]\d seconds/i);
+});

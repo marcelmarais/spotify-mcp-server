@@ -7,6 +7,7 @@ import { fileURLToPath, URL } from 'node:url';
 import { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import open from 'open';
 import { getSpotifyRequestToken } from './request-context.js';
+import { parseRetryAfter } from './retry-after.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_FILE = path.join(__dirname, '../spotify-config.json');
@@ -210,10 +211,9 @@ function isRetryable(response: Response, retryGateway: boolean): boolean {
 // Returns undefined when Spotify asks us to wait longer than a tool call can
 // reasonably block; retrying earlier would only burn the remaining attempts.
 function retryDelayMs(response: Response, attempt: number): number | undefined {
-  const retryAfter = response.headers.get('retry-after');
-  if (retryAfter !== null && Number.isFinite(Number(retryAfter))) {
-    const seconds = Number(retryAfter);
-    return seconds > MAX_RETRY_AFTER_SECONDS ? undefined : seconds * 1000;
+  const retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+  if (retryAfter !== undefined) {
+    return retryAfter > MAX_RETRY_AFTER_SECONDS * 1000 ? undefined : retryAfter;
   }
   const base = Number(process.env.SPOTIFY_RETRY_BASE_MS ?? 500);
   return base * 2 ** attempt;
@@ -289,7 +289,7 @@ export async function spotifyFetch<T = unknown>(
     const delay = retryDelayMs(response, attempt);
     if (delay === undefined) {
       throw new SpotifyApiError(
-        `Spotify API rate limit reached: retry after ${response.headers.get('retry-after')} seconds.`,
+        `Spotify API rate limit reached: retry after ${Math.ceil((parseRetryAfter(response.headers.get('retry-after')) ?? 0) / 1000)} seconds.`,
         response.status,
       );
     }
