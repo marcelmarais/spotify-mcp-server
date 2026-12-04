@@ -6,6 +6,7 @@ import readline from 'node:readline';
 import { fileURLToPath, URL } from 'node:url';
 import { SpotifyApi } from '@spotify/web-api-ts-sdk';
 import open from 'open';
+import { renderAuthPage } from './auth-page.js';
 import { getSpotifyRequestToken } from './request-context.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -374,6 +375,7 @@ async function exchangeCodeForToken(
   access_token: string;
   refresh_token: string;
   expires_in: number;
+  scope?: string;
 }> {
   const tokenUrl = 'https://accounts.spotify.com/api/token';
   const authHeader = `Basic ${base64Encode(`${config.clientId}:${config.clientSecret}`)}`;
@@ -402,6 +404,7 @@ async function exchangeCodeForToken(
     access_token: data.access_token,
     refresh_token: data.refresh_token,
     expires_in: data.expires_in || 3600,
+    scope: typeof data.scope === 'string' ? data.scope : undefined,
   };
 }
 
@@ -515,12 +518,15 @@ export async function authorizeSpotify(): Promise<void> {
         const returnedState = reqUrl.searchParams.get('state');
         const error = reqUrl.searchParams.get('error');
 
-        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
 
         if (error) {
           console.error(`Authorization error: ${error}`);
           res.end(
-            '<html><body><h1>Authentication Failed</h1><p>Please close this window and try again.</p></body></html>',
+            renderAuthPage({
+              ok: false,
+              reason: `Spotify reported: ${error}.`,
+            }),
           );
           server.close();
           reject(new Error(`Authorization failed: ${error}`));
@@ -530,7 +536,11 @@ export async function authorizeSpotify(): Promise<void> {
         if (returnedState !== state) {
           console.error('State mismatch error');
           res.end(
-            '<html><body><h1>Authentication Failed</h1><p>State verification failed. Please close this window and try again.</p></body></html>',
+            renderAuthPage({
+              ok: false,
+              reason:
+                'The answer from Spotify did not match this sign-in request.',
+            }),
           );
           server.close();
           reject(new Error('State mismatch'));
@@ -540,7 +550,10 @@ export async function authorizeSpotify(): Promise<void> {
         if (!code) {
           console.error('No authorization code received');
           res.end(
-            '<html><body><h1>Authentication Failed</h1><p>No authorization code received. Please close this window and try again.</p></body></html>',
+            renderAuthPage({
+              ok: false,
+              reason: 'Spotify sent no authorization code.',
+            }),
           );
           server.close();
           reject(new Error('No authorization code received'));
@@ -556,7 +569,11 @@ export async function authorizeSpotify(): Promise<void> {
           saveSpotifyConfig(config);
 
           res.end(
-            '<html><body><h1>Authentication Successful!</h1><p>You can now close this window and return to the application.</p></body></html>',
+            renderAuthPage({
+              ok: true,
+              requested: SPOTIFY_SCOPES,
+              granted: tokens.scope?.split(' ').filter(Boolean),
+            }),
           );
           console.log(
             'Authentication successful! Access token has been saved.',
@@ -567,7 +584,11 @@ export async function authorizeSpotify(): Promise<void> {
         } catch (error) {
           console.error('Token exchange error:', error);
           res.end(
-            '<html><body><h1>Authentication Failed</h1><p>Failed to exchange authorization code for tokens. Please close this window and try again.</p></body></html>',
+            renderAuthPage({
+              ok: false,
+              reason:
+                'Spotify did not exchange the authorization code for a token.',
+            }),
           );
           server.close();
           reject(error);
