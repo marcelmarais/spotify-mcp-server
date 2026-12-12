@@ -14,6 +14,7 @@ import {
   createMcpHandler,
   type McpServerFactory,
 } from '@modelcontextprotocol/server';
+import { metricsRegistry } from './metrics.js';
 import { withSpotifyRequestToken } from './request-context.js';
 import {
   SPOTIFY_SCOPES,
@@ -147,6 +148,14 @@ export async function serveHttp(
           scopes_supported: [...SPOTIFY_SCOPES],
         }),
       );
+      return;
+    }
+
+    if (url.pathname === '/metrics') {
+      void metricsRegistry.metrics().then((body) => {
+        res.writeHead(200, { 'content-type': metricsRegistry.contentType });
+        res.end(body);
+      });
       return;
     }
 
