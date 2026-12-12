@@ -1,0 +1,14 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: spotify-mcp
+  labels:
+    app: spotify-mcp
+spec:
+  selector:
+    matchLabels:
+      app: spotify-mcp
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s

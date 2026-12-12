@@ -1,0 +1,45 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: spotify-mcp
+  namespace: spotify-mcp
+  labels:
+    app: spotify-mcp
+spec:
+  groups:
+    - name: spotify-mcp.tools
+      rules:
+        - alert: SpotifyMcpToolErrorsHigh
+          expr: |
+            sum(rate(mcp_tool_calls_total{namespace="spotify-mcp", job="spotify-mcp", outcome="error"}[15m]))
+              / sum(rate(mcp_tool_calls_total{namespace="spotify-mcp", job="spotify-mcp"}[15m])) > 0.2
+            and
+            sum(rate(mcp_tool_calls_total{namespace="spotify-mcp", job="spotify-mcp"}[15m])) > 0.01
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: "spotify-mcp: понад 20% викликів інструментів завершуються помилкою"
+            description: "Частка помилок серед викликів MCP-інструментів за 15 хвилин: {{ $value | humanizePercentage }}."
+    - name: spotify-mcp.spotify
+      rules:
+        - alert: SpotifyMcpTokenRefreshFailed
+          expr: |
+            sum(increase(spotify_token_refresh_failures_total{namespace="spotify-mcp", job="spotify-mcp"}[15m])) > 0
+          labels:
+            severity: critical
+          annotations:
+            summary: "spotify-mcp: не вдалося оновити токен Spotify"
+            description: "За 15 хвилин було {{ $value | humanize }} невдалих оновлень токена Spotify. Якщо refresh-токен недійсний, сервер перестане працювати, доки не буде повторної авторизації."
+        - alert: SpotifyMcpSpotifyApiErrorsElevated
+          expr: |
+            sum(rate(spotify_api_requests_total{namespace="spotify-mcp", job="spotify-mcp", status=~"429|5.."}[10m]))
+              / sum(rate(spotify_api_requests_total{namespace="spotify-mcp", job="spotify-mcp"}[10m])) > 0.1
+            and
+            sum(rate(spotify_api_requests_total{namespace="spotify-mcp", job="spotify-mcp"}[10m])) > 0.01
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "spotify-mcp: Spotify API часто відповідає 429 або 5xx"
+            description: "Частка відповідей 429/5xx від Spotify API за 10 хвилин: {{ $value | humanizePercentage }}."

@@ -5,4 +5,7 @@ resources:
   - namespace.yaml
   - server/deployment.yaml
   - server/service.yaml
+  - server/service-monitor.yaml
+  - monitoring/dashboard.yaml
+  - monitoring/prometheusrule.yaml
   - ingress.yaml
