@@ -696,13 +696,11 @@ export async function handleSpotifyRequest<T>(
     const spotifyApi = await createSpotifyApi();
     return await action(spotifyApi);
   } catch (error) {
-    // Skip JSON parsing errors as these are actually successful operations
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    if (
-      errorMessage.includes('Unexpected token') ||
-      errorMessage.includes('Unexpected non-whitespace character') ||
-      errorMessage.includes('Exponent part is missing a number in JSON')
-    ) {
+    // Player write endpoints answer 2xx with an opaque non-JSON ID, which the
+    // SDK's deserializer fails to parse although the write succeeded. The
+    // wording of that SyntaxError depends on the ID's first characters, so
+    // match the error type rather than a list of messages.
+    if (error instanceof SyntaxError) {
       return undefined as T;
     }
     // Rethrow other errors
