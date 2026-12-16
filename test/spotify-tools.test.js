@@ -102,6 +102,46 @@ const cases = [
     text: /Successfully removed 1 track/,
   },
   {
+    name: 'saveOrRemoveShows',
+    args: { showIds: ['show1', 'show2'], action: 'save' },
+    http: [
+      {
+        url: 'me/library?uris=spotify%3Ashow%3Ashow1%2Cspotify%3Ashow%3Ashow2',
+        method: 'PUT',
+      },
+    ],
+    text: /Successfully followed 2 shows/,
+  },
+  {
+    name: 'saveOrRemoveShows',
+    args: { showIds: ['show1'], action: 'remove' },
+    http: [{ url: 'me/library?uris=spotify%3Ashow%3Ashow1', method: 'DELETE' }],
+    text: /Successfully unfollowed 1 show$/,
+  },
+  {
+    name: 'getSavedShows',
+    http: [
+      {
+        url: 'me/shows?limit=50&offset=0',
+        response: {
+          total: 1,
+          items: [
+            {
+              added_at: '2026-12-15T00:00:00Z',
+              show: {
+                id: 'show1',
+                name: 'Acquired',
+                publisher: 'Ben Gilbert and David Rosenthal',
+                total_episodes: 219,
+              },
+            },
+          ],
+        },
+      },
+    ],
+    text: /"Acquired" by Ben Gilbert.*ID: show1/,
+  },
+  {
     name: 'getTopTracks',
     http: [
       {

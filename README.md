@@ -308,6 +308,26 @@ Built by Marcel Marais · [Differentiated](https://differentiated.io) · [Linked
    - **Returns**: Success confirmation with the move details
    - **Example**: `reorderPlaylistItems({ playlistId: "3cEYpjA9oz9GiPac4AsH4n", rangeStart: 2, insertBefore: 0 })`
 
+### Podcast Show Operations
+
+1. **saveOrRemoveShows**
+
+   - **Description**: Follow (save) or unfollow (remove) podcast shows in the user's library. Use `searchSpotify` with type `show` to find show IDs.
+   - **Parameters**:
+     - `showIds` (array): Array of Spotify show IDs (max 40)
+     - `action` (string): Action to perform: "save" or "remove"
+   - **Returns**: Success status with the number of shows followed or unfollowed
+   - **Example**: `saveOrRemoveShows(["2MAi0BvDc6GTFvKFPXnkCL"], "save")`
+
+2. **getSavedShows**
+
+   - **Description**: List the podcast shows the user follows
+   - **Parameters**:
+     - `limit` (number, optional): Maximum number of shows to return (1-50, default 50)
+     - `offset` (number, optional): Index of the first show to return (default 0)
+   - **Returns**: Numbered list of followed shows with name, publisher, episode count, and ID
+   - **Example**: `getSavedShows(20, 0)`
+
 ## Setup
 
 ### Prerequisites
