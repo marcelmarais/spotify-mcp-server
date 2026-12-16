@@ -28,6 +28,8 @@ export const toolNames = [
   'addTracksToPlaylist',
   'resumePlayback',
   'addToQueue',
+  'clearQueue',
+  'removeFromQueue',
   'setVolume',
   'adjustVolume',
   'getAlbums',

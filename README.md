@@ -207,7 +207,22 @@ Built by Marcel Marais · [Differentiated](https://differentiated.io) · [Linked
    - **Example**: `addToQueue({ trackIds: ["6rqhFgbbKwnb9MLmUQDhG6", "4iV5W9uYEdYUVa79Axb7Rh"] })`
    - **Alternative**: `addToQueue({ uri: "spotify:playlist:3cEYpjA9oz9GiPac4AsH4n", limit: 20 })`
 
-9. **setVolume**
+9. **clearQueue**
+
+   - **Description**: Clears the queue like the Spotify app's "Clear queue": removes every item that was added to it (by `addToQueue` or by hand) and keeps the current track playing at its position. The playing playlist or album continues afterwards. See [How queue editing works](#how-queue-editing-works)
+   - **Parameters**: None
+   - **Returns**: The removed items and the track still playing
+   - **Example**: `clearQueue()`
+
+10. **removeFromQueue**
+
+   - **Description**: Removes items from the queue by their position as `getQueue` lists them (1 = next up). Works on added items and on the upcoming tracks of the playing playlist or album; the rest keep their order and the current track keeps playing at its position
+   - **Parameters**:
+     - `positions` (array of numbers): 1-based positions from `getQueue` (max 20, the part of the queue Spotify shows)
+   - **Returns**: The removed items and the track still playing
+   - **Example**: `removeFromQueue({ positions: [2, 5] })`
+
+11. **setVolume**
 
    - **Description**: Set the playback volume to a specific percentage (requires Spotify Premium)
    - **Parameters**:
@@ -216,7 +231,7 @@ Built by Marcel Marais · [Differentiated](https://differentiated.io) · [Linked
    - **Returns**: Success status with the new volume level
    - **Example**: `setVolume({ volumePercent: 50 })`
 
-10. **adjustVolume**
+12. **adjustVolume**
 
    - **Description**: Adjust the playback volume up or down by a relative amount (requires Spotify Premium)
    - **Parameters**:
@@ -225,6 +240,18 @@ Built by Marcel Marais · [Differentiated](https://differentiated.io) · [Linked
    - **Returns**: Success status showing the volume change (e.g., "Volume increased from 50% to 60%")
    - **Example**: `adjustVolume({ adjustment: 10 })` (increase by 10%)
    - **Example**: `adjustVolume({ adjustment: -20 })` (decrease by 20%)
+
+#### How queue editing works
+
+The Web API can add to the queue but has no endpoint to remove from it or clear it, and `GET /me/player/queue` does not say which upcoming items were added and which come from the playing playlist or album. `clearQueue` and `removeFromQueue` work around this with the endpoints that exist:
+
+1. Pause, and remember the current track and its position.
+2. Add the current track to the queue as a marker. Spotify puts added items after the ones added before and ahead of the playlist or album, so the marker's position in the queue is the number of added items.
+3. Skip through the items to drop, confirming every skip against the queue before the next one.
+4. Add back the items that are kept, in order, behind the current track.
+5. Skip onto the current track, seek to the remembered position and resume (or stay paused).
+
+The current track restarts for a moment while this runs, and every skip takes a round trip, so clearing a long queue takes a few seconds. Kept items that came from the playlist or album end up in the added part of the queue; they still play in the same order. If Spotify stops matching the expected queue partway through, the tool stops and reports how far it got.
 
 
 ### Album Operations
