@@ -40,6 +40,8 @@ export const toolNames = [
   'replacePlaylistItems',
   'reorderPlaylistItems',
   'unfollowPlaylist',
+  'saveOrRemoveShows',
+  'getSavedShows',
 ].sort();
 
 for (const mode of ['legacy', { pin: '2026-07-28' }]) {
