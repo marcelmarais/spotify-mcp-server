@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { albumTools } from './albums.js';
+import { libraryTools } from './library.js';
 import { playTools } from './play.js';
 import { playlistTools } from './playlist.js';
 import { readTools } from './read.js';
@@ -17,6 +18,7 @@ export function createServer() {
     ...albumTools,
     ...playlistTools,
     ...showTools,
+    ...libraryTools,
   ].forEach((tool) => {
     tool.register(server);
   });
