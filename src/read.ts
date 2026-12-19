@@ -23,6 +23,11 @@ function isTrack(item: any): item is SpotifyTrack {
   );
 }
 
+function formatIsrc(track: { external_ids?: { isrc?: string } }): string {
+  const isrc = track?.external_ids?.isrc;
+  return isrc ? ` - ISRC: ${isrc}` : '';
+}
+
 const SEARCH_TYPES = [
   'track',
   'album',
@@ -152,7 +157,7 @@ const searchSpotify = defineTool({
                   : '';
               const album = track.album?.name ? ` [${track.album.name}]` : '';
               const explicit = track.explicit ? ' [E]' : '';
-              return `${i + 1}. "${track.name}"${explicit} by ${artists}${album} (${duration}${popularity}) - ID: ${track.id}`;
+              return `${i + 1}. "${track.name}"${explicit} by ${artists}${album} (${duration}${popularity}) - ID: ${track.id}${formatIsrc(track)}`;
             })
             .join('\n');
         } else if (type === 'album' && results.albums) {
@@ -263,7 +268,11 @@ const getNowPlaying = defineTool({
               `**Artist**: ${artists}\n` +
               `**Album**: ${album}\n` +
               `**Progress**: ${progress} / ${duration}\n` +
-              `**ID**: ${item.id}\n\n` +
+              `**ID**: ${item.id}\n` +
+              (item.external_ids?.isrc
+                ? `**ISRC**: ${item.external_ids.isrc}\n`
+                : '') +
+              '\n' +
               `**Device**: ${deviceInfo}\n` +
               `**Volume**: ${volume}\n` +
               `**Shuffle**: ${shuffle} | **Repeat**: ${repeat}`,
@@ -407,7 +416,7 @@ const getPlaylistTracks = defineTool({
           const artists = track.artists.map((a) => a.name).join(', ');
           const duration = formatDuration(track.duration_ms);
           const explicit = track.explicit ? ' [E]' : '';
-          return `${offset + i + 1}. "${track.name}"${explicit} by ${artists} (${duration}) - ID: ${track.id}`;
+          return `${offset + i + 1}. "${track.name}"${explicit} by ${artists} (${duration}) - ID: ${track.id}${formatIsrc(track)}`;
         }
 
         if (track.type === 'episode') {
@@ -471,7 +480,7 @@ const getRecentlyPlayed = defineTool({
           const playedAt = item.played_at
             ? new Date(item.played_at).toLocaleString()
             : 'Unknown time';
-          return `${i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id} - Played at: ${playedAt}`;
+          return `${i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id}${formatIsrc(track)} - Played at: ${playedAt}`;
         }
 
         return `${i + 1}. Unknown item`;
@@ -536,7 +545,7 @@ const getUsersSavedTracks = defineTool({
           const artists = track.artists.map((a) => a.name).join(', ');
           const duration = formatDuration(track.duration_ms);
           const addedDate = new Date(item.added_at).toLocaleDateString();
-          return `${offset + i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id} - Added: ${addedDate}`;
+          return `${offset + i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id}${formatIsrc(track)} - Added: ${addedDate}`;
         }
 
         return `${i + 1}. Unknown item`;
@@ -591,7 +600,7 @@ const getQueue = defineTool({
           typeof current?.duration_ms === 'number'
             ? formatDuration(current.duration_ms)
             : 'Unknown';
-        currentText = `Currently Playing: "${name}" by ${artists} (${duration})`;
+        currentText = `Currently Playing: "${name}" by ${artists} (${duration})${formatIsrc(current)}`;
       }
 
       if (upcoming.length === 0) {
@@ -619,7 +628,7 @@ const getQueue = defineTool({
               ? formatDuration(track.duration_ms)
               : 'Unknown';
           const id = track?.id ?? 'Unknown';
-          return `${i + 1}. "${name}" by ${artists} (${duration}) - ID: ${id}`;
+          return `${i + 1}. "${name}" by ${artists} (${duration}) - ID: ${id}${formatIsrc(track)}`;
         })
         .join('\n');
 
@@ -810,7 +819,7 @@ const getTopTracks = defineTool({
           typeof track.popularity === 'number'
             ? ` - Popularity: ${track.popularity}`
             : '';
-        return `${i + 1}. "${track.name}" by ${artists} (${duration})${popularity} - ID: ${track.id}`;
+        return `${i + 1}. "${track.name}" by ${artists} (${duration})${popularity} - ID: ${track.id}${formatIsrc(track)}`;
       })
       .join('\n');
 
