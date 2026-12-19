@@ -116,28 +116,17 @@ const playMusic = defineTool({
     try {
       const activeDeviceId = await ensureActiveDevice(deviceId);
 
-      await handleSpotifyRequest(async (spotifyApi) => {
-        if (!spotifyUri) {
-          await spotifyApi.player.startResumePlayback(activeDeviceId);
-          return;
-        }
-        if (resolvedType === 'track') {
-          await spotifyApi.player.startResumePlayback(
-            activeDeviceId,
-            undefined,
-            [spotifyUri],
-            undefined,
-            offset,
-          );
-        } else {
-          // album, playlist, artist — use context_uri + optional offset
-          await spotifyApi.player.startResumePlayback(
-            activeDeviceId,
-            spotifyUri,
-            undefined,
-            offset !== undefined ? { position: offset } : undefined,
-          );
-        }
+      await spotifyFetch('me/player/play', {
+        method: 'PUT',
+        query: { device_id: activeDeviceId },
+        body: !spotifyUri
+          ? {}
+          : resolvedType === 'track'
+            ? { uris: [spotifyUri] }
+            : {
+                context_uri: spotifyUri,
+                offset: offset !== undefined ? { position: offset } : undefined,
+              },
       });
 
       return {
@@ -166,8 +155,9 @@ const pausePlayback = defineTool({
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { deviceId } = args;
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      await spotifyApi.player.pausePlayback(deviceId || '');
+    await spotifyFetch('me/player/pause', {
+      method: 'PUT',
+      query: { device_id: deviceId || undefined },
     });
 
     return {
@@ -193,8 +183,9 @@ const skipToNext = defineTool({
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { deviceId } = args;
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      await spotifyApi.player.skipToNext(deviceId || '');
+    await spotifyFetch('me/player/next', {
+      method: 'POST',
+      query: { device_id: deviceId || undefined },
     });
 
     return {
@@ -221,8 +212,9 @@ const skipToPrevious = defineTool({
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { deviceId } = args;
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      await spotifyApi.player.skipToPrevious(deviceId || '');
+    await spotifyFetch('me/player/previous', {
+      method: 'POST',
+      query: { device_id: deviceId || undefined },
     });
 
     return {
@@ -371,8 +363,10 @@ const resumePlayback = defineTool({
 
     try {
       const activeDeviceId = await ensureActiveDevice(deviceId);
-      await handleSpotifyRequest(async (spotifyApi) => {
-        await spotifyApi.player.startResumePlayback(activeDeviceId);
+      await spotifyFetch('me/player/play', {
+        method: 'PUT',
+        query: { device_id: activeDeviceId },
+        body: {},
       });
       return { content: [{ type: 'text', text: 'Playback resumed' }] };
     } catch (error) {
@@ -614,11 +608,12 @@ const setVolume = defineTool({
     const { volumePercent, deviceId } = args;
 
     try {
-      await handleSpotifyRequest(async (spotifyApi) => {
-        await spotifyApi.player.setPlaybackVolume(
-          Math.round(volumePercent),
-          deviceId || '',
-        );
+      await spotifyFetch('me/player/volume', {
+        method: 'PUT',
+        query: {
+          volume_percent: Math.round(volumePercent),
+          device_id: deviceId || undefined,
+        },
       });
 
       return {
@@ -695,11 +690,12 @@ const adjustVolume = defineTool({
 
       const newVolume = Math.min(100, Math.max(0, currentVolume + adjustment));
 
-      await handleSpotifyRequest(async (spotifyApi) => {
-        await spotifyApi.player.setPlaybackVolume(
-          Math.round(newVolume),
-          deviceId || '',
-        );
+      await spotifyFetch('me/player/volume', {
+        method: 'PUT',
+        query: {
+          volume_percent: Math.round(newVolume),
+          device_id: deviceId || undefined,
+        },
       });
 
       const direction = adjustment > 0 ? 'increased' : 'decreased';
