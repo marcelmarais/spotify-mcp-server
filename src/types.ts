@@ -21,6 +21,7 @@ export interface SpotifyTrack {
   explicit?: boolean;
   artists: SpotifyArtist[];
   album: SpotifyAlbum;
+  external_ids?: { isrc?: string };
 }
 
 export interface SpotifyEpisodeShow {

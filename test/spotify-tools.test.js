@@ -793,3 +793,85 @@ for (const [name, args, url, method] of [
     assert.match(result.content[0].text, /404|NO_ACTIVE_DEVICE/);
   });
 }
+
+test('track lines carry the ISRC after the ID, and omit it when Spotify gives none', async (t) => {
+  const isrcTrack = { ...track, external_ids: { isrc: 'GB45A1901419' } };
+  mockConfig(t);
+  mockHttp(t, [
+    {
+      url: 'search?q=test&type=track&limit=2&offset=3',
+      response: { tracks: { items: [isrcTrack] } },
+    },
+    {
+      url: 'me/player',
+      response: { item: isrcTrack, is_playing: true, progress_ms: 0 },
+    },
+    {
+      url: 'playlists/playlist1/items?limit=2&offset=1&additional_types=track%2Cepisode',
+      response: { total: 3, items: [{ item: isrcTrack }] },
+    },
+    {
+      url: 'me/player/recently-played?limit=50',
+      response: {
+        items: [{ track: isrcTrack, played_at: '2026-12-19T12:00:00Z' }],
+      },
+    },
+    {
+      url: 'me/tracks?limit=50&offset=0',
+      response: {
+        items: [{ track: isrcTrack, added_at: '2026-12-19T12:00:00Z' }],
+      },
+    },
+    {
+      url: 'me/player/queue',
+      response: { currently_playing: isrcTrack, queue: [isrcTrack] },
+    },
+    {
+      url: 'me/top/tracks?time_range=medium_term&limit=20',
+      response: { items: [isrcTrack] },
+    },
+    {
+      url: 'me/top/tracks?time_range=medium_term&limit=20',
+      response: { items: [track] },
+    },
+  ]);
+  const client = await connect(t);
+  const call = async (name, args = {}) =>
+    resultText(await client.callTool({ name, arguments: args }));
+  const line = /- ID: track1 - ISRC: GB45A1901419/;
+
+  assert.match(
+    await call('searchSpotify', {
+      query: 'test',
+      type: 'track',
+      limit: 2,
+      offset: 3,
+    }),
+    line,
+  );
+  assert.match(
+    await call('getNowPlaying'),
+    /\*\*ID\*\*: track1\n\*\*ISRC\*\*: GB45A1901419\n/,
+  );
+  assert.match(
+    await call('getPlaylistTracks', {
+      playlistId: 'playlist1',
+      limit: 2,
+      offset: 1,
+    }),
+    line,
+  );
+  assert.match(
+    await call('getRecentlyPlayed'),
+    /- ID: track1 - ISRC: GB45A1901419 - Played at:/,
+  );
+  assert.match(
+    await call('getUsersSavedTracks'),
+    /- ID: track1 - ISRC: GB45A1901419 - Added:/,
+  );
+  const queue = await call('getQueue');
+  assert.match(queue, /Currently Playing: .* - ISRC: GB45A1901419/);
+  assert.match(queue, line);
+  assert.match(await call('getTopTracks'), line);
+  assert.doesNotMatch(await call('getTopTracks'), /ISRC/);
+});
