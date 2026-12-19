@@ -480,6 +480,16 @@ test('player writes treat any non-JSON 200 body as success', async (t) => {
   }
 });
 
+test('a truncated JSON body from an SDK GET is still an error', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [{ url: 'me/player', rawBody: '{"item":' }]);
+  const client = await connect(t);
+  const text = resultText(
+    await client.callTool({ name: 'getNowPlaying', arguments: {} }),
+  );
+  assert.match(text, /Error getting current track/);
+});
+
 test('a non-JSON body on a GET is still an error', async (t) => {
   mockConfig(t);
   mockHttp(t, [

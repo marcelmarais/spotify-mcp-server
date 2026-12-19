@@ -692,18 +692,6 @@ export function formatDuration(ms: number): string {
 export async function handleSpotifyRequest<T>(
   action: (spotifyApi: SpotifyApi) => Promise<T>,
 ): Promise<T> {
-  try {
-    const spotifyApi = await createSpotifyApi();
-    return await action(spotifyApi);
-  } catch (error) {
-    // Player write endpoints answer 2xx with an opaque non-JSON ID, which the
-    // SDK's deserializer fails to parse although the write succeeded. The
-    // wording of that SyntaxError depends on the ID's first characters, so
-    // match the error type rather than a list of messages.
-    if (error instanceof SyntaxError) {
-      return undefined as T;
-    }
-    // Rethrow other errors
-    throw error;
-  }
+  const spotifyApi = await createSpotifyApi();
+  return await action(spotifyApi);
 }
