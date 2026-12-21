@@ -4,7 +4,7 @@ import type { SpotifyHandlerExtra } from './types.js';
 import {
   formatDuration,
   handleSpotifyRequest,
-  loadBookmarks,
+  loadBookmark,
   saveBookmark,
   spotifyFetch,
 } from './utils.js';
@@ -854,6 +854,12 @@ type PlayerState = {
   context?: { type: string; uri: string } | null;
 };
 
+// Bookmarks are stored per Spotify account; see bookmarkKey in utils.ts.
+async function currentUserId(): Promise<string> {
+  const me = await spotifyFetch<{ id: string }>('me');
+  return me.id;
+}
+
 const bookmarkPlaylist = defineTool({
   name: 'bookmarkPlaylist',
   description:
@@ -893,7 +899,7 @@ const bookmarkPlaylist = defineTool({
       const playlistId = playlistUri.split(':').pop() ?? playlistUri;
       const positionMs = state.progress_ms ?? 0;
 
-      saveBookmark(playlistId, {
+      saveBookmark(await currentUserId(), playlistId, {
         playlistUri,
         trackUri: state.item.uri,
         trackName: state.item.name,
@@ -928,19 +934,19 @@ const resumePlaylist = defineTool({
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { playlistId, deviceId } = args;
 
-    const bookmark = loadBookmarks()[playlistId];
-    if (!bookmark) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `No saved position for playlist ${playlistId}. Play it and run bookmarkPlaylist first.`,
-          },
-        ],
-      };
-    }
-
     try {
+      const bookmark = loadBookmark(await currentUserId(), playlistId);
+      if (!bookmark) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `No saved position for playlist ${playlistId}. Play it and run bookmarkPlaylist first.`,
+            },
+          ],
+        };
+      }
+
       await spotifyFetch('me/player/play', {
         method: 'PUT',
         query: { device_id: deviceId },
