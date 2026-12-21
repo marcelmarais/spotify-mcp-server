@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import { defineTool, spotifyId, toolError } from './tool.js';
 import type { SpotifyHandlerExtra } from './types.js';
-import { formatDuration, handleSpotifyRequest, spotifyFetch } from './utils.js';
+import {
+  formatDuration,
+  handleSpotifyRequest,
+  loadBookmark,
+  saveBookmark,
+  spotifyFetch,
+} from './utils.js';
 
 /**
  * Ensures there is an active Spotify device before attempting playback.
@@ -665,7 +671,6 @@ const adjustVolume = defineTool({
     const { adjustment, deviceId } = args;
 
     try {
-      // First get the current playback state to find current volume
       const playback = await handleSpotifyRequest(async (spotifyApi) => {
         return await spotifyApi.player.getPlaybackState();
       });
@@ -843,8 +848,141 @@ const seekToPosition = defineTool({
   },
 });
 
+type PlayerState = {
+  progress_ms?: number | null;
+  item?: { uri: string; name: string } | null;
+  context?: { type: string; uri: string } | null;
+};
+
+// Bookmarks are stored per Spotify account; see bookmarkKey in utils.ts.
+async function currentUserId(): Promise<string> {
+  const me = await spotifyFetch<{ id: string }>('me');
+  return me.id;
+}
+
+const bookmarkPlaylist = defineTool({
+  name: 'bookmarkPlaylist',
+  description:
+    'Save the current playback position (playlist, track, and time) so you can resume this playlist later from the same spot with resumePlaylist',
+  schema: {},
+  handler: async (_args, _extra: SpotifyHandlerExtra) => {
+    try {
+      // 204 (nothing playing) comes back as undefined.
+      const state = await spotifyFetch<PlayerState | undefined>('me/player');
+
+      if (!state?.item) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: 'Nothing is currently playing, so there is no position to bookmark. Start a playlist first.',
+            },
+          ],
+        };
+      }
+
+      const context = state.context;
+      if (context?.type !== 'playlist') {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `The current playback isn't a playlist (it's ${
+                context?.type ?? 'unknown'
+              }), so it can't be bookmarked. Play a playlist first.`,
+            },
+          ],
+        };
+      }
+
+      const playlistUri = context.uri;
+      const playlistId = playlistUri.split(':').pop() ?? playlistUri;
+      const positionMs = state.progress_ms ?? 0;
+
+      saveBookmark(await currentUserId(), playlistId, {
+        playlistUri,
+        trackUri: state.item.uri,
+        trackName: state.item.name,
+        positionMs,
+        savedAt: new Date().toISOString(),
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Bookmarked playlist ${playlistId} at "${state.item.name}" (${formatDuration(
+              positionMs,
+            )}). Resume later with resumePlaylist({ playlistId: "${playlistId}" }).`,
+          },
+        ],
+      };
+    } catch (error) {
+      return toolError('bookmarking playlist', error);
+    }
+  },
+});
+
+const resumePlaylist = defineTool({
+  name: 'resumePlaylist',
+  description:
+    'Resume a playlist from the position saved earlier by bookmarkPlaylist, starting at the saved track and time',
+  schema: {
+    playlistId: spotifyId.describe('The Spotify ID of the playlist to resume'),
+    deviceId: deviceIdSchema,
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { playlistId, deviceId } = args;
+
+    try {
+      const bookmark = loadBookmark(await currentUserId(), playlistId);
+      if (!bookmark) {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `No saved position for playlist ${playlistId}. Play it and run bookmarkPlaylist first.`,
+            },
+          ],
+        };
+      }
+
+      await spotifyFetch('me/player/play', {
+        method: 'PUT',
+        query: { device_id: deviceId },
+        body: {
+          context_uri: bookmark.playlistUri,
+          offset: { uri: bookmark.trackUri },
+          position_ms: bookmark.positionMs,
+        },
+      });
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Resumed playlist ${playlistId} at "${bookmark.trackName}" (${formatDuration(
+              bookmark.positionMs,
+            )}).`,
+          },
+        ],
+      };
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('(404)')) {
+        return toolError(
+          'resuming playlist',
+          'No active Spotify device found. Open Spotify on a device (or pass deviceId) and try again.',
+        );
+      }
+      return toolError('resuming playlist', error);
+    }
+  },
+});
+
 export const playTools = [
   playMusic,
+  bookmarkPlaylist,
+  resumePlaylist,
   pausePlayback,
   skipToNext,
   skipToPrevious,

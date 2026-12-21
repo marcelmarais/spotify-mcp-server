@@ -144,6 +144,55 @@ export function saveSpotifyConfig(config: SpotifyConfig): void {
   writeFileAtomic(CONFIG_FILE, JSON.stringify(config, null, 2));
 }
 
+const BOOKMARKS_FILE = path.join(__dirname, '../spotify-bookmarks.json');
+
+export interface PlaylistBookmark {
+  playlistUri: string;
+  trackUri: string;
+  trackName: string;
+  positionMs: number;
+  savedAt: string;
+}
+
+function loadBookmarks(): Record<string, PlaylistBookmark> {
+  if (!fs.existsSync(BOOKMARKS_FILE)) {
+    return {};
+  }
+  try {
+    return JSON.parse(fs.readFileSync(BOOKMARKS_FILE, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+// Keyed by Spotify user as well as playlist: in multi-user HTTP mode
+// (MCP_AUTH=spotify) one server, and so one file, serves many accounts.
+function bookmarkKey(userId: string, playlistId: string): string {
+  return `${userId}:${playlistId}`;
+}
+
+export function loadBookmark(
+  userId: string,
+  playlistId: string,
+): PlaylistBookmark | undefined {
+  const bookmarks = loadBookmarks();
+  const own = bookmarks[bookmarkKey(userId, playlistId)];
+  if (own) return own;
+  // Bookmarks saved before per-user keys existed were keyed by playlist ID
+  // alone. Only honour them in single-user mode, where they can only be ours.
+  return getSpotifyRequestToken() ? undefined : bookmarks[playlistId];
+}
+
+export function saveBookmark(
+  userId: string,
+  playlistId: string,
+  bookmark: PlaylistBookmark,
+): void {
+  const bookmarks = loadBookmarks();
+  bookmarks[bookmarkKey(userId, playlistId)] = bookmark;
+  writeFileAtomic(BOOKMARKS_FILE, JSON.stringify(bookmarks, null, 2));
+}
+
 let cachedSpotifyApi: SpotifyApi | null = null;
 let cachedAccessToken: string | null = null;
 let refreshInFlight: Promise<SpotifyConfig> | null = null;

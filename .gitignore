@@ -2,6 +2,7 @@ node_modules
 .vscode
 .env
 spotify-config.json
+spotify-bookmarks.json
 build
 dist
 .DS_Store
