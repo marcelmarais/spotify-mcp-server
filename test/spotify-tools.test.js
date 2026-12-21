@@ -590,6 +590,37 @@ test('addToQueue treats the queue endpoint’s non-JSON 200 body as success', as
   assert.match(resultText(result), /Added 2 items to queue/);
 });
 
+test('player writes treat any non-JSON 200 body as success', async (t) => {
+  // Spotify answers these with an opaque base64url ID. Depending on its first
+  // characters JSON.parse fails with a different message each time.
+  for (const rawBody of [
+    'vAbCdEfGhIjKlMnOpQrStUvWxY1',
+    '09bCdEfGhIjKlMnOpQrStUvWxY1',
+    '-AbCdEfGhIjKlMnOpQrStUvWxY1',
+    '1e-CdEfGhIjKlMnOpQrStUvWxY1',
+  ]) {
+    await t.test(rawBody, async (t) => {
+      mockConfig(t);
+      mockHttp(t, [{ url: 'me/player/pause', method: 'PUT', rawBody }]);
+      const client = await connect(t);
+      const text = resultText(
+        await client.callTool({ name: 'pausePlayback', arguments: {} }),
+      );
+      assert.match(text, /paused/);
+    });
+  }
+});
+
+test('a truncated JSON body from an SDK GET is still an error', async (t) => {
+  mockConfig(t);
+  mockHttp(t, [{ url: 'me/player', rawBody: '{"item":' }]);
+  const client = await connect(t);
+  const text = resultText(
+    await client.callTool({ name: 'getNowPlaying', arguments: {} }),
+  );
+  assert.match(text, /Error getting current track/);
+});
+
 test('a non-JSON body on a GET is still an error', async (t) => {
   mockConfig(t);
   mockHttp(t, [
