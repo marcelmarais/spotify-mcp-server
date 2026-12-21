@@ -1,86 +1,166 @@
 import { z } from 'zod';
-import type { SpotifyHandlerExtra, tool } from './types.js';
+import { defineTool, spotifyId, toolError } from './tool.js';
+import type { SpotifyHandlerExtra } from './types.js';
 import {
   formatDuration,
   handleSpotifyRequest,
   loadBookmarks,
   saveBookmark,
+  spotifyFetch,
 } from './utils.js';
 
-const playMusic: tool<{
-  uri: z.ZodOptional<z.ZodString>;
-  type: z.ZodOptional<z.ZodEnum<['track', 'album', 'artist', 'playlist']>>;
-  id: z.ZodOptional<z.ZodString>;
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+/**
+ * Ensures there is an active Spotify device before attempting playback.
+ * If no device is currently active, transfers playback to the first available
+ * device and waits briefly for it to become ready.
+ * Returns the device_id to use, or empty string if none found.
+ */
+async function ensureActiveDevice(preferredDeviceId?: string): Promise<string> {
+  const data = await spotifyFetch<{
+    devices: Array<{ id: string; is_active: boolean; name: string }>;
+  }>('me/player/devices');
+  const devices = data?.devices ?? [];
+
+  if (devices.length === 0) {
+    throw new Error(
+      'No Spotify devices found. Open Spotify on any device first.',
+    );
+  }
+
+  // If a preferred device was specified and exists, use it
+  if (preferredDeviceId) {
+    const preferred = devices.find((d) => d.id === preferredDeviceId);
+    if (preferred) {
+      if (!preferred.is_active) {
+        await spotifyFetch('me/player', {
+          method: 'PUT',
+          body: { device_ids: [preferredDeviceId], play: false },
+        });
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      return preferredDeviceId;
+    }
+  }
+
+  // Use the already-active device if there is one
+  const active = devices.find((d) => d.is_active);
+  if (active) return active.id;
+
+  // No active device — transfer to the first available one
+  const target = devices[0];
+  await spotifyFetch('me/player', {
+    method: 'PUT',
+    body: { device_ids: [target.id], play: false },
+  });
+  // Give Spotify a moment to register the transfer before we start playback
+  await new Promise((r) => setTimeout(r, 600));
+  return target.id;
+}
+
+const playMusic = defineTool({
   name: 'playMusic',
-  description: 'Start playing a Spotify track, album, artist, or playlist',
+  description:
+    'Start playing a Spotify track, album, artist, or playlist. ' +
+    'Pass a Spotify URI (e.g. spotify:track:xxx, spotify:album:xxx) via "uri". ' +
+    'For albums/playlists you can also use "context_uri". ' +
+    'Device is selected automatically — "deviceId" or "device_id" are optional.',
   schema: {
     uri: z
       .string()
       .optional()
-      .describe('The Spotify URI to play (overrides type and id)'),
+      .describe(
+        'Spotify URI to play (e.g. spotify:track:xxx, spotify:album:xxx)',
+      ),
+    context_uri: z
+      .string()
+      .optional()
+      .describe('Alias for uri — Spotify context URI for albums/playlists'),
     type: z
       .enum(['track', 'album', 'artist', 'playlist'])
       .optional()
-      .describe('The type of item to play'),
-    id: z.string().optional().describe('The Spotify ID of the item to play'),
+      .describe('Type of item (only needed with id)'),
+    id: z
+      .string()
+      .optional()
+      .describe('Spotify ID of the item (use with type)'),
     deviceId: z
       .string()
       .optional()
-      .describe('The Spotify device ID to play on'),
+      .describe('Spotify device ID to play on (auto-selected if omitted)'),
+    device_id: z.string().optional().describe('Alias for deviceId'),
+    offset: z
+      .number()
+      .optional()
+      .describe('Track offset within album/playlist (0-based)'),
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
-    const { uri, type, id, deviceId } = args;
+    // Normalize aliases
+    const deviceId = args.deviceId ?? args.device_id;
+    const resolvedUri = args.uri ?? args.context_uri;
+    const { type, id, offset } = args;
 
-    if (!(uri || (type && id))) {
+    if (!(resolvedUri || (type && id))) {
       return {
         content: [
           {
             type: 'text',
-            text: 'Error: Must provide either a URI or both a type and ID',
+            text: 'Error: Must provide a "uri" (e.g. spotify:track:xxx) or both "type" and "id"',
             isError: true,
           },
         ],
       };
     }
 
-    let spotifyUri = uri;
+    let spotifyUri = resolvedUri;
     if (!spotifyUri && type && id) {
       spotifyUri = `spotify:${type}:${id}`;
     }
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      const device = deviceId || '';
+    // Infer type from URI if not provided
+    const resolvedType = type ?? spotifyUri?.split(':')?.[1];
 
-      if (!spotifyUri) {
-        await spotifyApi.player.startResumePlayback(device);
-        return;
-      }
+    try {
+      const activeDeviceId = await ensureActiveDevice(deviceId);
 
-      if (type === 'track') {
-        await spotifyApi.player.startResumePlayback(device, undefined, [
-          spotifyUri,
-        ]);
-      } else {
-        await spotifyApi.player.startResumePlayback(device, spotifyUri);
-      }
-    });
+      await handleSpotifyRequest(async (spotifyApi) => {
+        if (!spotifyUri) {
+          await spotifyApi.player.startResumePlayback(activeDeviceId);
+          return;
+        }
+        if (resolvedType === 'track') {
+          await spotifyApi.player.startResumePlayback(
+            activeDeviceId,
+            undefined,
+            [spotifyUri],
+            undefined,
+            offset,
+          );
+        } else {
+          // album, playlist, artist — use context_uri + optional offset
+          await spotifyApi.player.startResumePlayback(
+            activeDeviceId,
+            spotifyUri,
+            undefined,
+            offset !== undefined ? { position: offset } : undefined,
+          );
+        }
+      });
 
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `Started playing ${type || 'music'} ${id ? `(ID: ${id})` : ''}`,
-        },
-      ],
-    };
+      return {
+        content: [{ type: 'text', text: `Now playing: ${spotifyUri}` }],
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return {
+        content: [
+          { type: 'text', text: `Error playing music: ${msg}`, isError: true },
+        ],
+      };
+    }
   },
-};
+});
 
-const pausePlayback: tool<{
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const pausePlayback = defineTool({
   name: 'pausePlayback',
   description: 'Pause Spotify playback on the active device',
   schema: {
@@ -105,11 +185,9 @@ const pausePlayback: tool<{
       ],
     };
   },
-};
+});
 
-const skipToNext: tool<{
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const skipToNext = defineTool({
   name: 'skipToNext',
   description: 'Skip to the next track in the current Spotify playback queue',
   schema: {
@@ -134,11 +212,9 @@ const skipToNext: tool<{
       ],
     };
   },
-};
+});
 
-const skipToPrevious: tool<{
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const skipToPrevious = defineTool({
   name: 'skipToPrevious',
   description:
     'Skip to the previous track in the current Spotify playback queue',
@@ -164,13 +240,9 @@ const skipToPrevious: tool<{
       ],
     };
   },
-};
+});
 
-const createPlaylist: tool<{
-  name: z.ZodString;
-  description: z.ZodOptional<z.ZodString>;
-  public: z.ZodOptional<z.ZodBoolean>;
-}> = {
+const createPlaylist = defineTool({
   name: 'createPlaylist',
   description: 'Create a new playlist on Spotify',
   schema: {
@@ -187,86 +259,90 @@ const createPlaylist: tool<{
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { name, description, public: isPublic = false } = args;
 
-    const result = await handleSpotifyRequest(async (spotifyApi) => {
-      const token = await spotifyApi.getAccessToken();
-      const res = await fetch('https://api.spotify.com/v1/me/playlists', {
+    try {
+      // Hit /me/playlists directly: the /users/{id}/playlists path the SDK's
+      // createPlaylist() uses was retired in the March 2026 API migration for
+      // Development Mode apps (see spotifyFetch JSDoc). POST /me/playlists
+      // infers the owner from the token, so no profile lookup is needed.
+      const result = await spotifyFetch<{
+        id: string;
+        external_urls: { spotify: string };
+      }>('me/playlists', {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token?.access_token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ name, description, public: isPublic }),
+        body: { name, description, public: isPublic },
       });
-      return await res.json();
-    });
 
-    return {
-      content: [
-        {
-          type: 'text',
-          text: `Successfully created playlist "${name}"\nPlaylist ID: ${result.id}\nPlaylist URL: ${result.external_urls.spotify}`,
-        },
-      ],
-    };
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Successfully created playlist "${name}"\nPlaylist ID: ${result.id}\nPlaylist URL: ${result.external_urls.spotify}`,
+          },
+        ],
+      };
+    } catch (error) {
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Error creating playlist: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          },
+        ],
+      };
+    }
   },
-};
+});
 
-const addTracksToPlaylist: tool<{
-  playlistId: z.ZodString;
-  trackIds: z.ZodArray<z.ZodString>;
-  position: z.ZodOptional<z.ZodNumber>;
-}> = {
+const addTracksToPlaylist = defineTool({
   name: 'addTracksToPlaylist',
-  description: 'Add tracks to a Spotify playlist',
+  description:
+    'Add tracks or podcast episodes to a Spotify playlist. ' +
+    'Accepts Spotify track IDs, episode IDs, or full Spotify URIs (e.g. spotify:episode:xxx).',
   schema: {
-    playlistId: z.string().describe('The Spotify ID of the playlist'),
-    trackIds: z.array(z.string()).describe('Array of Spotify track IDs to add'),
+    playlistId: spotifyId.describe('The Spotify ID of the playlist'),
+    trackIds: z
+      .array(z.string())
+      .describe(
+        'Array of Spotify IDs or URIs to add. ' +
+          'Plain IDs are assumed to be tracks. ' +
+          'To add podcast episodes, pass full URIs: spotify:episode:{id}.',
+      ),
     position: z
       .number()
       .nonnegative()
       .optional()
-      .describe('Position to insert the tracks (0-based index)'),
+      .describe('Position to insert the items (0-based index)'),
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { playlistId, trackIds, position } = args;
 
     if (trackIds.length === 0) {
       return {
-        content: [
-          {
-            type: 'text',
-            text: 'Error: No track IDs provided',
-          },
-        ],
+        content: [{ type: 'text', text: 'Error: No IDs provided' }],
       };
     }
 
     try {
-      const trackUris = trackIds.map((id) => `spotify:track:${id}`);
+      const uris = trackIds.map((id) =>
+        id.startsWith('spotify:') ? id : `spotify:track:${id}`,
+      );
 
-      await handleSpotifyRequest(async (spotifyApi) => {
-        const token = await spotifyApi.getAccessToken();
-        const body: Record<string, unknown> = { uris: trackUris };
-        if (position !== undefined) body.position = position;
-        const res = await fetch(
-          `https://api.spotify.com/v1/playlists/${playlistId}/items`,
-          {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token?.access_token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(body),
-          },
-        );
-        return await res.json();
+      // Hit /items directly: see spotifyFetch JSDoc for context.
+      await spotifyFetch(`playlists/${playlistId}/items`, {
+        method: 'POST',
+        body: {
+          uris,
+          ...(position !== undefined ? { position } : {}),
+        },
       });
 
       return {
         content: [
           {
             type: 'text',
-            text: `Successfully added ${trackIds.length} track${
+            text: `Successfully added ${trackIds.length} item${
               trackIds.length === 1 ? '' : 's'
             } to playlist (ID: ${playlistId})`,
           },
@@ -277,7 +353,7 @@ const addTracksToPlaylist: tool<{
         content: [
           {
             type: 'text',
-            text: `Error adding tracks to playlist: ${
+            text: `Error adding items to playlist: ${
               error instanceof Error ? error.message : String(error)
             }`,
           },
@@ -285,11 +361,9 @@ const addTracksToPlaylist: tool<{
       };
     }
   },
-};
+});
 
-const resumePlayback: tool<{
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const resumePlayback = defineTool({
   name: 'resumePlayback',
   description: 'Resume Spotify playback on the active device',
   schema: {
@@ -301,86 +375,233 @@ const resumePlayback: tool<{
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { deviceId } = args;
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      await spotifyApi.player.startResumePlayback(deviceId || '');
-    });
-
-    return {
-      content: [
-        {
-          type: 'text',
-          text: 'Playback resumed',
-        },
-      ],
-    };
-  },
-};
-
-const addToQueue: tool<{
-  uri: z.ZodOptional<z.ZodString>;
-  type: z.ZodOptional<z.ZodEnum<['track', 'album', 'artist', 'playlist']>>;
-  id: z.ZodOptional<z.ZodString>;
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
-  name: 'addToQueue',
-  description: 'Adds a track, album, artist or playlist to the playback queue',
-  schema: {
-    uri: z
-      .string()
-      .optional()
-      .describe('The Spotify URI to play (overrides type and id)'),
-    type: z
-      .enum(['track', 'album', 'artist', 'playlist'])
-      .optional()
-      .describe('The type of item to play'),
-    id: z.string().optional().describe('The Spotify ID of the item to play'),
-    deviceId: z
-      .string()
-      .optional()
-      .describe('The Spotify device ID to add the track to'),
-  },
-  handler: async (args) => {
-    const { uri, type, id, deviceId } = args;
-
-    let spotifyUri = uri;
-    if (!spotifyUri && type && id) {
-      spotifyUri = `spotify:${type}:${id}`;
-    }
-
-    if (!spotifyUri) {
+    try {
+      const activeDeviceId = await ensureActiveDevice(deviceId);
+      await handleSpotifyRequest(async (spotifyApi) => {
+        await spotifyApi.player.startResumePlayback(activeDeviceId);
+      });
+      return { content: [{ type: 'text', text: 'Playback resumed' }] };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
       return {
         content: [
           {
             type: 'text',
-            text: 'Error: Must provide either a URI or both a type and ID',
+            text: `Error resuming playback: ${msg}`,
             isError: true,
           },
         ],
       };
     }
+  },
+});
 
-    await handleSpotifyRequest(async (spotifyApi) => {
-      await spotifyApi.player.addItemToPlaybackQueue(
-        spotifyUri,
-        deviceId || '',
-      );
+// Spotify's queue endpoint takes one track/episode URI per request, so every
+// queued item is its own POST. Cap a single call to keep it within rate limits.
+const MAX_QUEUE_ITEMS = 100;
+const QUEUE_URI = /^spotify:(track|episode|album|playlist):([A-Za-z0-9]+)$/;
+const QUEUEABLE_ITEM = /^(spotify:(track|episode):)?[A-Za-z0-9]+$/;
+
+/**
+ * Expands an album or playlist into the URIs of its tracks/episodes, in order,
+ * starting at `offset`. Removed tracks and local files can't be queued, so they
+ * are skipped and counted.
+ */
+async function collectQueueUris(
+  type: 'album' | 'playlist',
+  id: string,
+  offset: number,
+  limit: number,
+): Promise<{ uris: string[]; skipped: number; total: number }> {
+  type Entry = {
+    uri?: string;
+    item?: { uri?: string } | null;
+    track?: { uri?: string } | null;
+  };
+  const uris: string[] = [];
+  let skipped = 0;
+  let total = 0;
+  let next = offset;
+
+  while (uris.length + skipped < limit) {
+    const pageSize = Math.min(50, limit - uris.length - skipped);
+    // Playlist entries wrap the track; album tracks are the entries themselves.
+    const page = await spotifyFetch<{ items?: Entry[]; total: number }>(
+      type === 'playlist' ? `playlists/${id}/items` : `albums/${id}/tracks`,
+      {
+        query: {
+          limit: pageSize,
+          offset: next,
+          ...(type === 'playlist' ? { additional_types: 'track,episode' } : {}),
+        },
+      },
+    );
+    const items = page.items ?? [];
+    total = page.total;
+
+    for (const entry of items) {
+      const uri = entry.item?.uri ?? entry.track?.uri ?? entry.uri;
+      if (uri && QUEUEABLE_ITEM.test(uri)) uris.push(uri);
+      else skipped++;
+    }
+
+    next += items.length;
+    if (items.length < pageSize || next >= total) break;
+  }
+
+  return { uris, skipped, total };
+}
+
+const addToQueue = defineTool({
+  name: 'addToQueue',
+  description:
+    'Add items to the end of the playback queue, in order, without interrupting what is playing. ' +
+    'Pass `trackIds` to queue several tracks or episodes in one call, or `type` + `id` (or `uri`) ' +
+    'for a single track/episode or a whole album or playlist, which is expanded into its tracks. ' +
+    `Queues at most ${MAX_QUEUE_ITEMS} items per call; use \`offset\` to continue through a longer album or playlist.`,
+  schema: {
+    trackIds: z
+      .array(
+        z
+          .string()
+          .regex(
+            QUEUEABLE_ITEM,
+            'Must be a Spotify ID or a spotify:track:/spotify:episode: URI',
+          ),
+      )
+      .min(1)
+      .max(MAX_QUEUE_ITEMS)
+      .optional()
+      .describe(
+        `Spotify IDs or URIs to queue in order (max ${MAX_QUEUE_ITEMS}). ` +
+          'Plain IDs are assumed to be tracks; pass spotify:episode:{id} for podcast episodes.',
+      ),
+    uri: z
+      .string()
+      .optional()
+      .describe(
+        'Spotify URI of a single track, episode, album or playlist (overrides type and id)',
+      ),
+    type: z
+      .enum(['track', 'episode', 'album', 'playlist'])
+      .optional()
+      .describe('The type of item to queue'),
+    id: spotifyId.optional().describe('The Spotify ID of the item to queue'),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'Album/playlist only: index of the first track to queue (default: 0)',
+      ),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(MAX_QUEUE_ITEMS)
+      .optional()
+      .describe(
+        `Album/playlist only: maximum number of tracks to queue (default and max: ${MAX_QUEUE_ITEMS})`,
+      ),
+    deviceId: z
+      .string()
+      .optional()
+      .describe('The Spotify device ID to add the items to'),
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { trackIds, uri, deviceId, offset = 0 } = args;
+    const limit = args.limit ?? MAX_QUEUE_ITEMS;
+    const fail = (text: string) => ({
+      content: [{ type: 'text' as const, text }],
+      isError: true,
     });
 
+    let type = args.type;
+    let id = args.id;
+    if (uri) {
+      const match = QUEUE_URI.exec(uri);
+      if (!match) {
+        return fail(
+          `Error: Can't queue ${uri}. Spotify can only queue tracks and episodes; ` +
+            'albums and playlists are expanded into their tracks. Artists are not supported.',
+        );
+      }
+      type = match[1] as typeof type;
+      id = match[2];
+    }
+
+    if (trackIds && (type || id)) {
+      return fail(
+        'Error: Pass either trackIds or a single uri/type+id, not both',
+      );
+    }
+    if (!(trackIds || (type && id))) {
+      return fail('Error: Must provide trackIds, a uri, or both a type and id');
+    }
+
+    let uris: string[];
+    let note = '';
+    try {
+      if (trackIds) {
+        uris = trackIds.map((item) =>
+          item.startsWith('spotify:') ? item : `spotify:track:${item}`,
+        );
+      } else if ((type === 'album' || type === 'playlist') && id) {
+        const expanded = await collectQueueUris(type, id, offset, limit);
+        uris = expanded.uris;
+        if (expanded.skipped > 0) {
+          note += ` Skipped ${expanded.skipped} removed or local track${expanded.skipped === 1 ? '' : 's'}.`;
+        }
+        const end = offset + uris.length + expanded.skipped;
+        if (end < expanded.total) {
+          note += ` The ${type} has ${expanded.total - end} more; call again with offset ${end} to continue.`;
+        }
+        if (uris.length === 0) {
+          return fail(
+            `Error: No queueable tracks found in this ${type}.${note}`,
+          );
+        }
+      } else {
+        uris = [`spotify:${type}:${id}`];
+      }
+    } catch (error) {
+      return fail(
+        `Error reading ${type}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    // One at a time and in order: parallel POSTs could land in the queue shuffled.
+    let queued = 0;
+    try {
+      for (const item of uris) {
+        await spotifyFetch('me/player/queue', {
+          method: 'POST',
+          query: { uri: item, device_id: deviceId },
+        });
+        queued++;
+      }
+    } catch (error) {
+      return fail(
+        `Queued ${queued} of ${uris.length} items before Spotify returned an error: ${
+          error instanceof Error ? error.message : String(error)
+        }. Not queued, starting with: ${uris[queued]}`,
+      );
+    }
+
+    const what =
+      uris.length === 1 && !trackIds && type !== 'album' && type !== 'playlist'
+        ? uris[0]
+        : `${uris.length} item${uris.length === 1 ? '' : 's'}${
+            type === 'album' || type === 'playlist' ? ` from ${type} ${id}` : ''
+          }`;
     return {
-      content: [
-        {
-          type: 'text',
-          text: `Added item ${spotifyUri} to queue`,
-        },
-      ],
+      content: [{ type: 'text', text: `Added ${what} to queue.${note}` }],
     };
   },
-};
+});
 
-const setVolume: tool<{
-  volumePercent: z.ZodNumber;
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const setVolume = defineTool({
   name: 'setVolume',
   description:
     'Set the playback volume to a specific percentage (0-100). Requires Spotify Premium.',
@@ -427,12 +648,9 @@ const setVolume: tool<{
       };
     }
   },
-};
+});
 
-const adjustVolume: tool<{
-  adjustment: z.ZodNumber;
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const adjustVolume = defineTool({
   name: 'adjustVolume',
   description:
     'Adjust the playback volume up or down by a relative amount. Use positive values to increase, negative to decrease. Requires Spotify Premium.',
@@ -511,28 +729,140 @@ const adjustVolume: tool<{
       };
     }
   },
+});
+
+const deviceIdSchema = z
+  .string()
+  .optional()
+  .describe('The Spotify device ID to target (defaults to the active device)');
+
+const setShuffle = defineTool({
+  name: 'setShuffle',
+  description:
+    'Turn shuffle on or off for the current playback. Smart Shuffle is not available via the Spotify Web API. Requires Spotify Premium.',
+  schema: {
+    state: z.boolean().describe('true to enable shuffle, false to disable'),
+    deviceId: deviceIdSchema,
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { state, deviceId } = args;
+    try {
+      await spotifyFetch('me/player/shuffle', {
+        method: 'PUT',
+        query: { state: String(state), device_id: deviceId },
+      });
+      return {
+        content: [
+          { type: 'text', text: `Shuffle turned ${state ? 'on' : 'off'}` },
+        ],
+      };
+    } catch (error) {
+      return toolError('setting shuffle', error);
+    }
+  },
+});
+
+const setRepeat = defineTool({
+  name: 'setRepeat',
+  description:
+    'Set the repeat mode: "off", "context" (repeat current playlist/album) or "track" (repeat current track). Requires Spotify Premium.',
+  schema: {
+    state: z.enum(['off', 'context', 'track']).describe('The repeat mode'),
+    deviceId: deviceIdSchema,
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { state, deviceId } = args;
+    try {
+      await spotifyFetch('me/player/repeat', {
+        method: 'PUT',
+        query: { state, device_id: deviceId },
+      });
+      return {
+        content: [{ type: 'text', text: `Repeat mode set to ${state}` }],
+      };
+    } catch (error) {
+      return toolError('setting repeat mode', error);
+    }
+  },
+});
+
+const transferPlayback = defineTool({
+  name: 'transferPlayback',
+  description:
+    'Transfer playback to another device (IDs from getAvailableDevices). Requires Spotify Premium.',
+  schema: {
+    deviceId: z
+      .string()
+      .describe('The Spotify device ID to transfer playback to'),
+    play: z
+      .boolean()
+      .optional()
+      .describe(
+        'true to start playing on the new device, false/omitted keeps the current play state',
+      ),
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { deviceId, play } = args;
+    try {
+      await spotifyFetch('me/player', {
+        method: 'PUT',
+        body: {
+          device_ids: [deviceId],
+          ...(play !== undefined ? { play } : {}),
+        },
+      });
+      return {
+        content: [
+          { type: 'text', text: `Transferred playback to ${deviceId}` },
+        ],
+      };
+    } catch (error) {
+      return toolError('transferring playback', error);
+    }
+  },
+});
+
+const seekToPosition = defineTool({
+  name: 'seekToPosition',
+  description:
+    'Seek to a position in the currently playing track, in milliseconds. Requires Spotify Premium.',
+  schema: {
+    positionMs: z.number().int().min(0).describe('Position in milliseconds'),
+    deviceId: deviceIdSchema,
+  },
+  handler: async (args, _extra: SpotifyHandlerExtra) => {
+    const { positionMs, deviceId } = args;
+    try {
+      await spotifyFetch('me/player/seek', {
+        method: 'PUT',
+        query: { position_ms: positionMs, device_id: deviceId },
+      });
+      return {
+        content: [
+          { type: 'text', text: `Seeked to ${formatDuration(positionMs)}` },
+        ],
+      };
+    } catch (error) {
+      return toolError('seeking', error);
+    }
+  },
+});
+
+type PlayerState = {
+  progress_ms?: number | null;
+  item?: { uri: string; name: string } | null;
+  context?: { type: string; uri: string } | null;
 };
 
-const bookmarkPlaylist: tool<Record<string, never>> = {
+const bookmarkPlaylist = defineTool({
   name: 'bookmarkPlaylist',
   description:
     'Save the current playback position (playlist, track, and time) so you can resume this playlist later from the same spot with resumePlaylist',
   schema: {},
   handler: async (_args, _extra: SpotifyHandlerExtra) => {
     try {
-      const state = await handleSpotifyRequest(async (spotifyApi) => {
-        const token = await spotifyApi.getAccessToken();
-        const res = await fetch('https://api.spotify.com/v1/me/player', {
-          headers: { Authorization: `Bearer ${token?.access_token}` },
-        });
-        if (res.status === 204) return null;
-        if (!res.ok) {
-          throw new Error(
-            `Spotify API error ${res.status}: ${await res.text()}`,
-          );
-        }
-        return await res.json();
-      });
+      // 204 (nothing playing) comes back as undefined.
+      const state = await spotifyFetch<PlayerState | undefined>('me/player');
 
       if (!state?.item) {
         return {
@@ -546,7 +876,7 @@ const bookmarkPlaylist: tool<Record<string, never>> = {
       }
 
       const context = state.context;
-      if (!context || context.type !== 'playlist') {
+      if (context?.type !== 'playlist') {
         return {
           content: [
             {
@@ -559,9 +889,9 @@ const bookmarkPlaylist: tool<Record<string, never>> = {
         };
       }
 
-      const playlistUri: string = context.uri;
+      const playlistUri = context.uri;
       const playlistId = playlistUri.split(':').pop() ?? playlistUri;
-      const positionMs: number = state.progress_ms ?? 0;
+      const positionMs = state.progress_ms ?? 0;
 
       saveBookmark(playlistId, {
         playlistUri,
@@ -582,33 +912,18 @@ const bookmarkPlaylist: tool<Record<string, never>> = {
         ],
       };
     } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error bookmarking playlist: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          },
-        ],
-      };
+      return toolError('bookmarking playlist', error);
     }
   },
-};
+});
 
-const resumePlaylist: tool<{
-  playlistId: z.ZodString;
-  deviceId: z.ZodOptional<z.ZodString>;
-}> = {
+const resumePlaylist = defineTool({
   name: 'resumePlaylist',
   description:
     'Resume a playlist from the position saved earlier by bookmarkPlaylist, starting at the saved track and time',
   schema: {
-    playlistId: z.string().describe('The Spotify ID of the playlist to resume'),
-    deviceId: z
-      .string()
-      .optional()
-      .describe('The Spotify device ID to play on'),
+    playlistId: spotifyId.describe('The Spotify ID of the playlist to resume'),
+    deviceId: deviceIdSchema,
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
     const { playlistId, deviceId } = args;
@@ -626,34 +941,14 @@ const resumePlaylist: tool<{
     }
 
     try {
-      await handleSpotifyRequest(async (spotifyApi) => {
-        const token = await spotifyApi.getAccessToken();
-        const url = new URL('https://api.spotify.com/v1/me/player/play');
-        if (deviceId) {
-          url.searchParams.set('device_id', deviceId);
-        }
-        const res = await fetch(url, {
-          method: 'PUT',
-          headers: {
-            Authorization: `Bearer ${token?.access_token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            context_uri: bookmark.playlistUri,
-            offset: { uri: bookmark.trackUri },
-            position_ms: bookmark.positionMs,
-          }),
-        });
-        if (res.status === 404) {
-          throw new Error(
-            'No active Spotify device found. Open Spotify on a device (or pass deviceId) and try again.',
-          );
-        }
-        if (!res.ok) {
-          throw new Error(
-            `Spotify API error ${res.status}: ${await res.text()}`,
-          );
-        }
+      await spotifyFetch('me/player/play', {
+        method: 'PUT',
+        query: { device_id: deviceId },
+        body: {
+          context_uri: bookmark.playlistUri,
+          offset: { uri: bookmark.trackUri },
+          position_ms: bookmark.positionMs,
+        },
       });
 
       return {
@@ -667,19 +962,16 @@ const resumePlaylist: tool<{
         ],
       };
     } catch (error) {
-      return {
-        content: [
-          {
-            type: 'text',
-            text: `Error resuming playlist: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          },
-        ],
-      };
+      if (error instanceof Error && error.message.includes('(404)')) {
+        return toolError(
+          'resuming playlist',
+          'No active Spotify device found. Open Spotify on a device (or pass deviceId) and try again.',
+        );
+      }
+      return toolError('resuming playlist', error);
     }
   },
-};
+});
 
 export const playTools = [
   playMusic,
@@ -694,4 +986,8 @@ export const playTools = [
   addToQueue,
   setVolume,
   adjustVolume,
+  setShuffle,
+  setRepeat,
+  transferPlayback,
+  seekToPosition,
 ];

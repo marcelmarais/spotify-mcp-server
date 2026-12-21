@@ -5,6 +5,8 @@
 
 A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that enables AI assistants like Cursor & Claude to control Spotify playback and manage playlists.
 
+Built by Marcel Marais · [Differentiated](https://differentiated.io) · [LinkedIn](https://www.linkedin.com/in/marcelmarais1/) · [X](https://x.com/marcelmarais)
+
 <details>
 <summary>Contents</summary>
 
@@ -21,6 +23,9 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
   - [Spotify API Configuration](#spotify-api-configuration)
   - [Authentication Process](#authentication-process)
 - [Integrating with Claude Desktop, Cursor, and VsCode (Cline)](#integrating-with-claude-desktop-and-cursor)
+  - [Streamable HTTP](#streamable-http)
+  - [OAuth (MCPHub and other OAuth-capable clients)](#oauth-mcphub-and-other-oauth-capable-clients)
+  - [Docker (recommended for MCPHub)](#docker-recommended-for-mcphub)
 </details>
 
 ## Example Interactions
@@ -40,9 +45,10 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
    - **Parameters**:
      - `query` (string): The search term
      - `type` (string): Type of item to search for (track, album, artist, playlist)
-     - `limit` (number, optional): Maximum number of results to return (10-50)
+     - `limit` (number, optional): Maximum number of results to return (1-10, default: 10)
+     - `offset` (number, optional): Index of the first result to return (default: 0)
    - **Returns**: List of matching items with their IDs, names, and additional details
-   - **Example**: `searchSpotify("bohemian rhapsody", "track", 20)`
+   - **Example**: `searchSpotify("bohemian rhapsody", "track", 10)`
 
 2. **getNowPlaying**
 
@@ -109,6 +115,32 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
      - `trackIds` (array): Array of Spotify track IDs to remove (max 40)
    - **Returns**: Success confirmation message
    - **Example**: `removeUsersSavedTracks({ trackIds: ["4iV5W9uYEdYUVa79Axb7Rh", "1301WleyT98MSxVHPZCA6M"] })`
+
+10. **getFollowedArtists**
+
+    - **Description**: Get the artists the current user follows
+    - **Parameters**:
+      - `limit` (number, optional): Maximum number of artists to return (1-50, default: 20)
+      - `after` (string, optional): Cursor from a previous call (the last artist ID) to fetch the next page
+    - **Returns**: Formatted list of followed artists with names and IDs (plus popularity and genres when Spotify provides them), and a cursor for the next page when more remain
+    - **Example**: `getFollowedArtists({ limit: 50 })`
+
+
+10. **saveTracksToLibrary**
+
+   - **Description**: Save one or more tracks to the user's "Liked Songs" library (max 40 per request)
+   - **Parameters**:
+     - `trackIds` (array): Array of Spotify track IDs to save (1-40)
+   - **Returns**: Success confirmation message
+   - **Example**: `saveTracksToLibrary({ trackIds: ["4iV5W9uYEdYUVa79Axb7Rh"] })`
+
+11. **checkUsersSavedTracks**
+
+   - **Description**: Check whether tracks are saved in the user's "Liked Songs" library (max 40 per request)
+   - **Parameters**:
+     - `trackIds` (array): Array of Spotify track IDs to check (1-40)
+   - **Returns**: Per track "Saved" / "Not saved"
+   - **Example**: `checkUsersSavedTracks({ trackIds: ["4iV5W9uYEdYUVa79Axb7Rh", "1301WleyT98MSxVHPZCA6M"] })`
 
 
 ### Play / Create Operations
@@ -179,15 +211,18 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
 
 8. **addToQueue**
 
-   - **Description**: Adds a track, album, artist or playlist to the current playback queue
+   - **Description**: Adds items to the end of the playback queue, in order, without interrupting playback. Queues a list of tracks/episodes in one call, or expands an album or playlist into its tracks (Spotify's queue only accepts tracks and episodes, so artists aren't supported). Queues at most 100 items per call.
    - **Parameters**:
-     - `uri` (string, optional): Spotify URI of the item to add to queue (overrides type and id)
-     - `type` (string, optional): Type of item to queue (track, album, artist, playlist)
+     - `trackIds` (array, optional): Spotify IDs or URIs to queue in order (max 100). Plain IDs are treated as tracks; use `spotify:episode:{id}` for episodes
+     - `uri` (string, optional): Spotify URI of a single track, episode, album or playlist (overrides type and id)
+     - `type` (string, optional): Type of item to queue (track, episode, album, playlist)
      - `id` (string, optional): Spotify ID of the item to queue
+     - `offset` (number, optional): Album/playlist only: index of the first track to queue (default: 0)
+     - `limit` (number, optional): Album/playlist only: maximum number of tracks to queue (default and max: 100)
      - `deviceId` (string, optional): ID of the device to queue on
-   - **Returns**: Success status
-   - **Example**: `addToQueue({ uri: "spotify:track:6rqhFgbbKwnb9MLmUQDhG6" })`
-   - **Alternative**: `addToQueue({ type: "track", id: "6rqhFgbbKwnb9MLmUQDhG6" })`
+   - **Returns**: How many items were queued, any removed or local tracks that were skipped, and the offset to continue from if the album or playlist has more. If Spotify fails partway through, it reports how many were queued and which item it stopped at
+   - **Example**: `addToQueue({ trackIds: ["6rqhFgbbKwnb9MLmUQDhG6", "4iV5W9uYEdYUVa79Axb7Rh"] })`
+   - **Alternative**: `addToQueue({ uri: "spotify:playlist:3cEYpjA9oz9GiPac4AsH4n", limit: 20 })`
 
 9. **setVolume**
 
@@ -207,6 +242,39 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
    - **Returns**: Success status showing the volume change (e.g., "Volume increased from 50% to 60%")
    - **Example**: `adjustVolume({ adjustment: 10 })` (increase by 10%)
    - **Example**: `adjustVolume({ adjustment: -20 })` (decrease by 20%)
+
+
+11. **setShuffle**
+
+   - **Description**: Turn shuffle on or off (requires Spotify Premium; Smart Shuffle is not available via the Web API)
+   - **Parameters**:
+     - `state` (boolean): true to enable, false to disable
+     - `deviceId` (string, optional): ID of the target device
+   - **Example**: `setShuffle({ state: true })`
+
+12. **setRepeat**
+
+   - **Description**: Set the repeat mode (requires Spotify Premium)
+   - **Parameters**:
+     - `state` (string): `off`, `context` (playlist/album) or `track`
+     - `deviceId` (string, optional): ID of the target device
+   - **Example**: `setRepeat({ state: "context" })`
+
+13. **transferPlayback**
+
+   - **Description**: Transfer playback to another device (requires Spotify Premium)
+   - **Parameters**:
+     - `deviceId` (string): ID of the device to transfer playback to (from `getAvailableDevices`)
+     - `play` (boolean, optional): true to start playing on the new device
+   - **Example**: `transferPlayback({ deviceId: "abc123", play: true })`
+
+14. **seekToPosition**
+
+   - **Description**: Seek to a position in the currently playing track (requires Spotify Premium)
+   - **Parameters**:
+     - `positionMs` (number): Position in milliseconds
+     - `deviceId` (string, optional): ID of the target device
+   - **Example**: `seekToPosition({ positionMs: 90000 })`
 
 
 ### Album Operations
@@ -278,7 +346,16 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
    - **Returns**: Success confirmation with the number of tracks removed
    - **Example**: `removeTracksFromPlaylist({ playlistId: "3cEYpjA9oz9GiPac4AsH4n", trackIds: ["4iV5W9uYEdYUVa79Axb7Rh"] })`
 
-4. **reorderPlaylistItems**
+4. **replacePlaylistItems**
+
+   - **Description**: Replace all items in a playlist with the given tracks (max 100), keeping the same playlist ID, followers and share link
+   - **Parameters**:
+     - `playlistId` (string): The Spotify ID of the playlist
+     - `trackIds` (array): Spotify track IDs or URIs in the desired order (max 100; an empty array clears the playlist)
+   - **Returns**: Success confirmation with the new track count and the playlist's new snapshot ID
+   - **Example**: `replacePlaylistItems({ playlistId: "3cEYpjA9oz9GiPac4AsH4n", trackIds: ["4iV5W9uYEdYUVa79Axb7Rh", "1301WleyT98MSxVHPZCA6M"] })`
+
+5. **reorderPlaylistItems**
 
    - **Description**: Reorder a range of tracks within a Spotify playlist by moving them to a new position
    - **Parameters**:
@@ -290,11 +367,31 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
    - **Returns**: Success confirmation with the move details
    - **Example**: `reorderPlaylistItems({ playlistId: "3cEYpjA9oz9GiPac4AsH4n", rangeStart: 2, insertBefore: 0 })`
 
+### Podcast Show Operations
+
+1. **saveOrRemoveShows**
+
+   - **Description**: Follow (save) or unfollow (remove) podcast shows in the user's library. Use `searchSpotify` with type `show` to find show IDs.
+   - **Parameters**:
+     - `showIds` (array): Array of Spotify show IDs (max 40)
+     - `action` (string): Action to perform: "save" or "remove"
+   - **Returns**: Success status with the number of shows followed or unfollowed
+   - **Example**: `saveOrRemoveShows(["2MAi0BvDc6GTFvKFPXnkCL"], "save")`
+
+2. **getSavedShows**
+
+   - **Description**: List the podcast shows the user follows
+   - **Parameters**:
+     - `limit` (number, optional): Maximum number of shows to return (1-50, default 50)
+     - `offset` (number, optional): Index of the first show to return (default 0)
+   - **Returns**: Numbered list of followed shows with name, publisher, episode count, and ID
+   - **Example**: `getSavedShows(20, 0)`
+
 ## Setup
 
 ### Prerequisites
 
-- Node.js v16+
+- Latest Node.js Current release (currently v26.8.1; older release lines are unsupported)
 - A Spotify Premium account
 - A registered Spotify Developer application
 
@@ -303,7 +400,7 @@ A lightweight [Model Context Protocol (MCP)](https://modelcontextprotocol.io) se
 ```bash
 git clone https://github.com/marcelmarais/spotify-mcp-server.git
 cd spotify-mcp-server
-npm install
+npm ci
 npm run build
 ```
 
@@ -409,3 +506,206 @@ To set up your MCP correctly with Cline ensure you have the following file confi
 ```
 
 You can add additional tools to the auto approval array to run the tools without intervention.
+
+### Streamable HTTP
+
+The server uses stdio by default. To run one long-lived process that several MCP clients connect to over HTTP instead, set `MCP_TRANSPORT=http`:
+
+```bash
+MCP_TRANSPORT=http MCP_HTTP_PORT=3000 node path/to/spotify-mcp-server/build/index.js
+```
+
+Clients then connect to `http://127.0.0.1:3000/mcp`. `MCP_HTTP_PORT` defaults to `3000` and `MCP_HTTP_HOST` to `127.0.0.1`. On a loopback address, requests whose `Host` or `Origin` header names anything other than `localhost`, `127.0.0.1`, `[::1]`, `MCP_HTTP_HOST` or the bound address are rejected to prevent DNS rebinding. The endpoint has no authentication, so only bind another address behind something that provides it.
+
+### OAuth (MCPHub and other OAuth-capable clients)
+
+Set `MCP_AUTH=spotify` in addition to `MCP_TRANSPORT=http`. The server then acts as an OAuth-protected MCP endpoint (RFC 9728) whose authorization server is Spotify itself:
+
+```bash
+MCP_TRANSPORT=http MCP_HTTP_PORT=3000 MCP_AUTH=spotify node path/to/spotify-mcp-server/build/index.js
+```
+
+- `POST /mcp` without an `Authorization: Bearer` header returns `401` with a `WWW-Authenticate` challenge pointing at `/.well-known/oauth-protected-resource`.
+- That metadata document advertises `https://accounts.spotify.com` as the authorization server (plus the full required scope set under `scopes_supported`), so clients with OAuth support (e.g. MCPHub) discover Spotify, run the authorization-code flow in the browser, and reconnect with the issued access token.
+- The Bearer token is used **per request** as the Spotify access token and is never written to `spotify-config.json` — no `npm run auth`, no stored refresh token, no token-refresh timer. Token rotation by the client is handled transparently.
+- On the first request of each new token (i.e. on rotation) the server validates it against Spotify (`GET /me`) and memoises the result. If Spotify rejects the token the server answers `401` with `WWW-Authenticate: Bearer error="invalid_token"`, so the client knows to reauthorise. A token is **not trusted forever**: if Spotify later 401s a tool call with an already-validated token (expiry or revocation), the server evicts it from the validation memo, and the next request re-runs the `/me` ping instead of reusing the stale result. Spotify issues opaque tokens (no JWKS, no public introspection endpoint), so the `/me` ping is the strongest validation possible without the client secret — it proves the token works with Spotify, but cannot verify the token was issued for *this* app (that would require the client secret, which this mode deliberately does not hold).
+- `spotify-config.json` is not required in this mode. stdio mode is unchanged and still uses the config file.
+
+Environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MCP_AUTH` | unset (stdio/config-file mode) | `spotify` enables Bearer-token auth on the HTTP transport |
+| `SPOTIFY_RESOURCE_URL` | derived from bind host/port | `resource` value in the protected-resource metadata. Set this to the public URL the MCP client uses when the server is reachable under a different address (reverse proxy, Docker port mapping). |
+| `SPOTIFY_AUTHORIZATION_SERVERS` | `https://accounts.spotify.com` | Comma-separated list of authorization server URLs in the metadata. |
+
+**One-time Spotify app setup** (same dashboard as for the other flows): add the redirect URI your MCP client uses for callbacks (e.g. `http://127.0.0.1:3000/oauth/callback` for a local MCPHub dashboard — Spotify rejects `localhost` redirect URIs for new apps, so use `127.0.0.1` or an HTTPS URL) and copy the **client ID** into the client's OAuth configuration. Spotify does not support dynamic client registration, so the client ID must be provided manually. The client secret is only needed by clients that exchange the code using `client_secret_basic`/`client_secret_post`.
+
+Request the **full scope set** advertised in the metadata's `scopes_supported` (15 scopes); if a client requests fewer, tools that need the missing scopes fail with `403`.
+
+Example MCPHub configuration:
+
+```json
+{
+  "mcpServers": {
+    "spotify": {
+      "type": "streamable-http",
+      "url": "http://127.0.0.1:3000/mcp",
+      "oauth": {
+        "clientId": "your-spotify-client-id",
+        "authorizationEndpoint": "https://accounts.spotify.com/authorize",
+        "tokenEndpoint": "https://accounts.spotify.com/api/token",
+        "redirectUri": "http://127.0.0.1:3000/oauth/callback",
+        "scopes": [
+          "user-read-private",
+          "user-read-email",
+          "user-read-playback-state",
+          "user-modify-playback-state",
+          "user-read-currently-playing",
+          "user-read-playback-position",
+          "playlist-read-private",
+          "playlist-read-collaborative",
+          "playlist-modify-private",
+          "playlist-modify-public",
+          "user-library-read",
+          "user-library-modify",
+          "user-read-recently-played",
+          "user-top-read",
+          "user-follow-read"
+        ],
+        "resource": "http://127.0.0.1:3000"
+      }
+    }
+  }
+}
+```
+
+### Docker (recommended for MCPHub)
+
+The repository ships a `Dockerfile` (multi-stage, `node:26-alpine`, unprivileged
+user) and a `docker-compose.yml` that run the server in **OAuth-protected
+Streamable HTTP mode** on an internal Docker network. No host port is published,
+so the server is not exposed on the host's external interfaces — only your
+MCPHub container (on the same Docker network) can reach it at
+`http://spotify-mcp:3000/mcp`. Only the MCPHub dashboard/callback URL needs to
+be publicly reachable, because Spotify's `redirect_uri` points at MCPHub.
+
+The image needs **no client secret, no refresh token and no `spotify-config.json`**.
+
+1. Build and start the server:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+2. In the Spotify Developer Dashboard, add the **MCPHub callback URL** as a
+   redirect URI for your app (e.g. `http://127.0.0.1:3000/oauth/callback` for a
+   local MCPHub — Spotify rejects `localhost` redirect URIs for new apps — or
+   your deployed MCPHub dashboard domain) and copy the **client ID**.
+
+3. Connect MCPHub to the server. Point `url` at the Docker DNS name and set
+   `resource` to the same value (this must match `SPOTIFY_RESOURCE_URL`, which
+   the server advertises in its protected-resource metadata):
+
+   ```json
+   {
+     "mcpServers": {
+       "spotify": {
+         "type": "streamable-http",
+         "url": "http://spotify-mcp:3000/mcp",
+         "oauth": {
+           "clientId": "your-spotify-client-id",
+           "authorizationEndpoint": "https://accounts.spotify.com/authorize",
+           "tokenEndpoint": "https://accounts.spotify.com/api/token",
+           "redirectUri": "http://127.0.0.1:3000/oauth/callback",
+           "scopes": [
+             "user-read-private",
+             "user-read-email",
+             "user-read-playback-state",
+             "user-modify-playback-state",
+             "user-read-currently-playing",
+             "user-read-playback-position",
+             "playlist-read-private",
+             "playlist-read-collaborative",
+             "playlist-modify-private",
+             "playlist-modify-public",
+             "user-library-read",
+             "user-library-modify",
+             "user-read-recently-played",
+             "user-top-read",
+             "user-follow-read"
+           ],
+           "resource": "http://spotify-mcp:3000"
+         }
+       }
+     }
+   }
+   ```
+
+   The two `spotify-mcp` containers must share a Docker network. If MCPHub
+   already runs in its own compose stack, join them: add the network to the
+   MCPHub service **and** declare the shared network `external: true` in
+   **both** compose files.
+
+   MCPHub service (`mcphub` compose file):
+
+   ```yaml
+   services:
+     mcphub:
+       networks:
+         - mcphub          # its own network (from its existing file)
+         - spotify-mcp     # join the Spotify MCP network
+   networks:
+     spotify-mcp:
+       external: true      # the network is created by the other stack
+   ```
+
+   Or, if you manage both yourself, create the network once with
+   `docker network create spotify-mcp` and mark it `external: true` in
+   **both** compose files — including this one's `spotify-mcp` network
+   definition — so neither stack tries to create it.
+
+4. In MCPHub, the first call triggers the Spotify authorization flow in the
+   browser; MCPHub stores the tokens and rotates them automatically.
+
+If MCPHub reaches the server through a different address (another host, a
+reverse proxy), set `SPOTIFY_RESOURCE_URL` in `.env` to that URL and mirror it
+in MCPHub's `oauth.resource`.
+
+#### Container images
+
+The **CI** workflow builds `linux/amd64` and `linux/arm64` images after lint,
+type checks and tests pass. Pull requests only build; pushes to the default
+branch and manual runs on that branch publish to
+`ghcr.io/<repository-owner>/<repository-name>` (lowercase), using `latest` and
+`sha-<full-commit-SHA>` tags. Pin an image digest for immutable deployments.
+
+Publishing uses the automatic `GITHUB_TOKEN` with `packages: write`; no personal
+access token is required. Enable Actions in new forks if prompted. After the
+first publication, make the package public in **Package settings → Change
+visibility** to allow anonymous pulls. New GHCR packages are private by default
+([GitHub documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)).
+The image includes the upstream MIT license at `/app/LICENSE`.
+
+## Development
+
+The server uses MCP TypeScript SDK v2 and Zod 4, serving protocol revision `2026-07-28` while retaining compatibility with legacy MCP clients. Only the latest Node.js Current release is supported (minimum v26.8.1). CI follows the latest Current release. Install the locked dependencies with `npm ci`.
+
+```bash
+npm run lint
+npm run typecheck
+npm test
+```
+
+Tests exercise MCP initialization, tool discovery, validation, and Spotify operations using mocked HTTP responses. They do not require Spotify credentials or change your Spotify account.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
+
+### More tools by me
+
+- **[Stream](https://differentiated.io/stream)**: Daily notes for engineers, with your commits, pull requests, and agents in one place. Free for Mac.
+- **[Timeline](https://timeline.place)**: Your location history for Claude, ChatGPT, and Cursor. Free for iPhone.
+
+Find all my tools and writing on AI engineering at **[Differentiated](https://differentiated.io/tools)**.

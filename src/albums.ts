@@ -1,21 +1,31 @@
 import type { MaxInt } from '@spotify/web-api-ts-sdk';
 import { z } from 'zod';
-import type { SpotifyHandlerExtra, tool } from './types.js';
+import { defineTool } from './tool.js';
+import type { SpotifyHandlerExtra } from './types.js';
 import { formatDuration, handleSpotifyRequest } from './utils.js';
 
-const getAlbums: tool<{
-  albumIds: z.ZodUnion<[z.ZodString, z.ZodArray<z.ZodString>]>;
-}> = {
+const getAlbums = defineTool({
   name: 'getAlbums',
   description:
     'Get detailed information about one or more albums by their Spotify IDs',
   schema: {
     albumIds: z
       .union([z.string(), z.array(z.string()).max(20)])
+      .optional()
       .describe('A single album ID or array of album IDs (max 20)'),
+    ids: z
+      .union([z.string(), z.array(z.string()).max(20)])
+      .optional()
+      .describe('Alias for albumIds'),
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
-    const { albumIds } = args;
+    const raw = args.albumIds ?? args.ids;
+    if (!raw) {
+      return {
+        content: [{ type: 'text', text: 'Error: albumIds is required' }],
+      };
+    }
+    const albumIds = raw;
     const ids = Array.isArray(albumIds) ? albumIds : [albumIds];
 
     if (ids.length === 0) {
@@ -94,17 +104,14 @@ const getAlbums: tool<{
       };
     }
   },
-};
+});
 
-const getAlbumTracks: tool<{
-  albumId: z.ZodString;
-  limit: z.ZodOptional<z.ZodNumber>;
-  offset: z.ZodOptional<z.ZodNumber>;
-}> = {
+const getAlbumTracks = defineTool({
   name: 'getAlbumTracks',
   description: 'Get tracks from a specific album with pagination support',
   schema: {
     albumId: z.string().describe('The Spotify ID of the album'),
+    album_id: z.string().optional().describe('Alias for albumId'),
     limit: z
       .number()
       .min(1)
@@ -118,7 +125,13 @@ const getAlbumTracks: tool<{
       .describe('Offset for pagination (0-based index)'),
   },
   handler: async (args, _extra: SpotifyHandlerExtra) => {
-    const { albumId, limit = 20, offset = 0 } = args;
+    const albumId = args.albumId ?? args.album_id;
+    const { limit = 20, offset = 0 } = args;
+    if (!albumId) {
+      return {
+        content: [{ type: 'text', text: 'Error: albumId is required' }],
+      };
+    }
 
     try {
       const tracks = await handleSpotifyRequest(async (spotifyApi) => {
@@ -147,7 +160,8 @@ const getAlbumTracks: tool<{
 
           const artists = track.artists.map((a) => a.name).join(', ');
           const duration = formatDuration(track.duration_ms);
-          return `${offset + i + 1}. "${track.name}" by ${artists} (${duration}) - ID: ${track.id}`;
+          const explicit = track.explicit ? ' [E]' : '';
+          return `${offset + i + 1}. "${track.name}"${explicit} by ${artists} (${duration}) - ID: ${track.id}`;
         })
         .join('\n');
 
@@ -172,12 +186,9 @@ const getAlbumTracks: tool<{
       };
     }
   },
-};
+});
 
-const saveOrRemoveAlbumForUser: tool<{
-  albumIds: z.ZodArray<z.ZodString>;
-  action: z.ZodEnum<['save', 'remove']>;
-}> = {
+const saveOrRemoveAlbumForUser = defineTool({
   name: 'saveOrRemoveAlbumForUser',
   description: 'Save or remove albums from the user\'s "Your Music" library',
   schema: {
@@ -234,11 +245,9 @@ const saveOrRemoveAlbumForUser: tool<{
       };
     }
   },
-};
+});
 
-const checkUsersSavedAlbums: tool<{
-  albumIds: z.ZodArray<z.ZodString>;
-}> = {
+const checkUsersSavedAlbums = defineTool({
   name: 'checkUsersSavedAlbums',
   description: 'Check if albums are saved in the user\'s "Your Music" library',
   schema: {
@@ -294,7 +303,7 @@ const checkUsersSavedAlbums: tool<{
       };
     }
   },
-};
+});
 
 export const albumTools = [
   getAlbums,
